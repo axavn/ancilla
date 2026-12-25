@@ -7,6 +7,8 @@ which object goes to which named spot. Ordinary code moves the arms.
 reach, and checks for itself that it worked. The other four objects can't be picked up yet, and there is
 no agent yet.
 
+The plan, decisions and next steps are in [HANDOFF.md](HANDOFF.md).
+
 ## Set up
 
 Install [uv](https://docs.astral.sh/uv/), then run `uv sync` in this folder.
