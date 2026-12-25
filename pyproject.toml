@@ -1,0 +1,25 @@
+[project]
+name = "ancilla"
+version = "0.1.0"
+description = "Two simulated robot arms that organize a table from plain-English instructions"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "claude-agent-sdk>=0.2.205",
+    "imageio[ffmpeg]>=2.39.0",
+    "mujoco==3.9.0", # robosuite 1.5.2 crashes on MuJoCo 3.10 and later
+    "robosuite==1.5.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 110

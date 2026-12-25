@@ -1,0 +1,104 @@
+"""Checks that run in seconds:  uv run pytest"""
+
+import mujoco
+import numpy as np
+import pytest
+
+from ancilla import layout as L
+from ancilla.objects import OBJECTS
+from ancilla.reach import ANGLE_TOLERANCE, POSITION_TOLERANCE, ArmSolver, hand_pointing, reach_spot
+from ancilla.scene import HOME, TableScene, random_start
+
+GRIPPER_OPENING = 0.08
+
+
+@pytest.fixture(scope="module")
+def env():
+    scene = TableScene(seed=0)
+    scene.reset()
+    return scene
+
+
+@pytest.fixture(scope="module")
+def solvers(env):
+    model, _ = env.mj
+    return {arm: ArmSolver(model, arm) for arm in L.ARMS}
+
+
+def test_objects_stand_still(env):
+    """Left alone for 2 seconds, nothing tips, slides, sinks or jumps."""
+    for _ in range(3):
+        env.reset()
+        before = {name: env.object_pose(name)[0].copy() for name in OBJECTS}
+        for _ in range(2 * env.control_freq):
+            env.step(np.zeros(env.action_dim))
+        for name in OBJECTS:
+            position, lean = env.object_pose(name)
+            assert lean < 1, f"{name} leans {lean:.1f} degrees"
+            assert np.linalg.norm(position - before[name]) < 0.004, f"{name} moved"
+
+
+def test_hollow_things_are_hollow(env):
+    """A small ball dropped into each container must end up inside it, not sitting on an invisible lid."""
+    model, _ = env.mj
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    group = np.array([1, 0, 0, 0, 0, 0], dtype=np.uint8)  # collision shapes only
+    for name, height in {
+        "mug": 0.095,
+        "bowl": 0.06,
+        "dish_tub": L.TUB_SIZE[2],
+        "trash_bin": L.BIN_HEIGHT,
+    }.items():
+        body = model.body(name).id
+        data.qpos[:] = env.mj[1].qpos
+        mujoco.mj_forward(model, data)
+        above = data.xpos[body] + (0, 0, height + 0.02)
+        hit = np.array([-1], dtype=np.int32)
+        distance = mujoco.mj_ray(model, data, above, np.array([0, 0, -1.0]), group, 1, -1, hit)
+        assert model.geom_bodyid[hit[0]] == body
+        assert distance > height, f"{name} is closed at the top"
+
+
+def test_random_starts_do_not_overlap_and_repeat():
+    for seed in range(50):
+        placed = random_start(tuple(OBJECTS), np.random.default_rng(seed))
+        assert placed == random_start(tuple(OBJECTS), np.random.default_rng(seed))
+        names = list(placed)
+        for i, a in enumerate(names):
+            for b in names[i + 1 :]:
+                gap = np.hypot(placed[a][0] - placed[b][0], placed[a][1] - placed[b][1])
+                assert gap > OBJECTS[a].radius + OBJECTS[b].radius
+
+
+def test_fingers_open_sideways(env, solvers):
+    """Guards against turning the hand the wrong way round, which once made the low shelf look unreachable."""
+    solver = solvers["left"]
+    next(solver.solutions((0.30, -0.10, 0.20), hand_pointing((0, 0, -1))))
+    pads = [solver.data.geom(f"gripper0_right_finger{i}_pad_collision").xpos for i in (1, 2)]
+    apart = np.abs(pads[0] - pads[1])
+    assert apart[1] > GRIPPER_OPENING - 0.005 and apart[0] < 0.002 and apart[2] < 0.002
+
+
+def test_home_pose_is_clear(solvers):
+    for solver in solvers.values():
+        solver.data.qpos[solver.qpos] = HOME
+        mujoco.mj_forward(solver.model, solver.data)
+        assert not solver.touching()
+
+
+@pytest.mark.parametrize(("spot", "arm"), [(s.name, a) for s in L.SPOTS.values() for a in s.arms])
+def test_needed_spots_are_reachable(solvers, spot, arm):
+    solver = solvers[arm]
+    found = reach_spot(solver, L.SPOTS[spot])
+    assert found, f"{arm} arm cannot reach {spot}"
+    # Check the answer with a fresh calculation rather than trusting the solver's own numbers.
+    solver.data.qpos[solver.qpos] = found[-1].joints
+    mujoco.mj_forward(solver.model, solver.data)
+    hand = solver.data.site_xpos[solver.site] - (0, 0, L.TABLE_HEIGHT)
+    target = np.array(L.SPOTS[spot].position) + (0, 0, 0.05)
+    assert np.linalg.norm(hand - target) <= POSITION_TOLERANCE + 1e-6
+    fingers = solver.data.site_xmat[solver.site].reshape(3, 3)[:, 2]
+    if L.SPOTS[spot].approach == "above":
+        assert np.arccos(np.clip(-fingers[2], -1, 1)) <= ANGLE_TOLERANCE + 1e-6
+    assert not solver.touching()
