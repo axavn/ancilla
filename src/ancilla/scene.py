@@ -56,6 +56,7 @@ class TableScene(TwoArmEnv):
         self.model = ManipulationTask(arena, [robot.robot_model for robot in self.robots])
         self._add_furniture()
         self._set_lighting()
+        self._remove_air()
         for name in self.object_names:
             add_object(name, self.model.worldbody, self.model.asset)
 
@@ -100,6 +101,14 @@ class TableScene(TwoArmEnv):
         }.items():
             found = visual.find(tag)
             (ET.SubElement(visual, tag) if found is None else found).attrib.update(settings)
+
+    def _remove_air(self) -> None:
+        """Turn air drag off. It should be tiny, but here it was strong enough to stall the wrists.
+
+        MuJoCo guesses each part's size from its weight and inertia. robosuite's 10 gram fingertips have
+        placeholder inertia, which makes them look like 2.4 m cubes pushing through the air.
+        """
+        self.model.root.find("option").set("density", "0")
 
     def _static(self, name: str, x: float, y: float) -> Shapes:
         body = ET.SubElement(self.model.worldbody, "body", name=name, pos=fmt((x, y, L.TABLE_HEIGHT)))

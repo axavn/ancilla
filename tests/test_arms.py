@@ -1,0 +1,153 @@
+"""Moving for real: the motors bring the hand to the spot, and Stop stops it."""
+
+import threading
+
+import numpy as np
+import pytest
+
+from ancilla import layout as L
+from ancilla.arms import ARRIVED, Arms
+from ancilla.objects import OBJECTS
+from ancilla.scene import TableScene
+
+
+def new_arms(objects=()) -> tuple[TableScene, Arms]:
+    env = TableScene(objects=objects, seed=0)
+    env.reset()
+    return env, Arms(env)
+
+
+@pytest.fixture
+def arms():
+    return new_arms()[1]
+
+
+def stop_after(arms: Arms, seconds: float, then=lambda: None):
+    """An on_tick function that presses Stop once, `seconds` from now."""
+    end, pressed = arms.data.time + seconds, []
+
+    def on_tick():
+        if arms.data.time >= end and not pressed:
+            pressed.append(True)
+            arms.stop()
+            then()
+
+    return on_tick
+
+
+def test_arms_hold_still(arms):
+    before = {arm: arms.hand(arm).copy() for arm in arms.arms}
+    for _ in range(100):
+        arms.tick()
+    for arm, place in before.items():
+        assert np.linalg.norm(arms.hand(arm) - place) < 0.001
+
+
+@pytest.mark.parametrize(("arm", "spots"), [("left", ("table_left", "back_left")), ("right", ("trash_bin",))])
+def test_hand_arrives_without_bumping(arms, arm, spots):
+    """table_left then back_left is the trip that stalled when MuJoCo's air drag was on."""
+    bumps = set()
+    for spot in spots:
+        result = arms.go_to(arm, spot, lambda: bumps.update(arms.bumps(arm)))
+        assert result.ok, result.reason
+        assert result.error < ARRIVED
+    assert not bumps
+
+
+def test_hand_stays_high_while_crossing(arms):
+    """Anywhere but right over the start or the end, the hand must clear the tallest object (17 cm)."""
+    arms.go_to("left", "table_centre")
+    start, heights = arms.hand("left").copy(), []
+
+    def watch():
+        hand = arms.hand("left")
+        end = np.array(L.SPOTS["back_left_corner"].position)
+        if min(np.linalg.norm((hand - start)[:2]), np.linalg.norm((hand - end)[:2])) > 0.02:
+            heights.append(hand[2])
+
+    assert arms.go_to("left", "back_left_corner", watch).ok
+    assert min(heights) > 0.25
+
+
+def test_air_drag_is_off(arms):
+    assert arms.model.opt.density == 0
+
+
+def test_stop_freezes_until_resumed(arms):
+    result = arms.go_to("left", "trash_bin", stop_after(arms, 1.5))
+    assert not result.ok
+    assert "stopped" in result.reason
+    where = arms.hand("left").copy()
+    for _ in range(50):
+        arms.tick()
+        assert np.linalg.norm(arms.hand("left") - where) < 0.03
+    refused = arms.go_to("left", "table_left")
+    assert not refused.ok
+    assert "frozen" in refused.reason
+    arms.resume()
+    assert arms.go_to("left", "trash_bin").ok
+
+
+def test_quick_resume_does_not_revive_a_stopped_move(arms):
+    result = arms.go_to("left", "trash_bin", stop_after(arms, 1.5, then=arms.resume))
+    assert not result.ok
+    assert "stopped" in result.reason
+    for _ in range(50):
+        arms.tick()
+    assert np.linalg.norm(arms.hand_velocity("left")) < 0.001
+
+
+def test_stop_while_still_planning(arms):
+    planner = arms.arms["left"].planner
+    plan = planner.to_place
+
+    def stopped_in_the_middle(*args):
+        legs = plan(*args)
+        arms.stop()
+        arms.resume()
+        return legs
+
+    planner.to_place = stopped_in_the_middle
+    before = arms.hand("left").copy()
+    result = arms.go_to("left", "trash_bin")
+    assert not result.ok
+    assert np.linalg.norm(arms.hand("left") - before) < 0.001
+
+
+def test_stop_from_another_thread(arms):
+    timer = threading.Timer(0.05, arms.stop)
+    timer.start()
+    results = []
+    for spot in ("trash_bin", "back_left_corner", "table_centre", "dish_tub", "table_left"):
+        results.append(arms.go_to("left", spot))
+        if not results[-1].ok:
+            break
+    timer.join()
+    assert "stopped" in results[-1].reason
+
+
+def test_blocked_arm_says_what_is_in_the_way():
+    env, arms = new_arms(tuple(OBJECTS))
+    for i, name in enumerate(OBJECTS):
+        env.place(name, (0.30, -0.6 - i, 0.0) if name != "textbook" else (0.30, -0.22, 0.0))
+    book = env.sim.model.body_name2id("textbook")
+    dof = env.sim.model.body_dofadr[book]
+    env.sim.model.dof_damping[dof : dof + 6] = 1e6  # hold the book fast, so that it can't just be pushed over
+    result = arms.go_to("left", "table_left")
+    assert not result.ok
+    assert "blocked by" in result.reason
+    assert "textbook" in result.reason
+
+
+@pytest.mark.parametrize(
+    ("arm", "spot", "words"),
+    [
+        ("left", "right_side", "can't reach"),
+        ("left", "the_moon", "no spot called"),
+        ("middle", "trash_bin", "no middle arm"),
+    ],
+)
+def test_impossible_requests_are_refused(arms, arm, spot, words):
+    result = arms.go_to(arm, spot)
+    assert not result.ok
+    assert words in result.reason

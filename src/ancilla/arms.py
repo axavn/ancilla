@@ -1,0 +1,245 @@
+"""Drives the simulated motors: follows planned paths, holds still between them, and stops on demand.
+
+Every 2 ms, for each joint, the control law asks "how should this joint be accelerating?":
+
+    wanted acceleration = the plan's acceleration
+                        + STIFFNESS * (planned angle - real angle)
+                        + DAMPING   * (planned speed - real speed)
+
+and turns that into a motor torque using the arm's own physics (its inertia, plus gravity). Robotics books
+call this computed torque control. With DAMPING = 2 * sqrt(STIFFNESS) errors die away without wobbling.
+"""
+
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import mujoco
+import numpy as np
+from scipy.interpolate import CubicSpline
+
+from . import layout as L
+from .paths import Legs, NoPath, Planner
+from .reach import OPEN, ArmSolver, arm_joints
+from .scene import TableScene
+
+STIFFNESS = 400.0
+DAMPING = 2 * np.sqrt(STIFFNESS)
+TOP_SPEED = 1.0  # radians per second for the fastest joint; the real Panda allows a bit over 2
+TOP_ACCELERATION = 4.0
+STEPS_PER_TICK = 10  # physics steps between pictures: 10 x 2 ms = 50 pictures a second
+
+ARRIVED = 0.01  # the target for step 2: within 1 cm
+SETTLED = 0.002  # stop waiting early once this close
+SETTLE_TIME = 0.6
+BLOCKED_ERROR = 0.08  # radians behind the plan that means something is in the way
+BLOCKED_TIME = 0.10
+
+
+@dataclass(frozen=True)
+class Result:
+    """What happened to a command. `reason` is written so the agent can act on it."""
+
+    ok: bool
+    reason: str
+    error: float = float("nan")  # metres between the hand and where it should be
+    seconds: float = 0.0
+
+
+class _Leg:
+    """One leg with smooth timing: speed rises from zero and returns to zero."""
+
+    def __init__(self, poses: np.ndarray):
+        gaps = np.maximum(np.abs(np.diff(poses, axis=0)).max(axis=1), 1e-6)
+        along = np.concatenate([[0], np.cumsum(gaps)]) / gaps.sum()
+        self.curve = CubicSpline(along, poses, bc_type="natural") if len(poses) > 2 else None
+        self.poses = poses
+        slopes = self.curve(np.linspace(0, 1, 50), 1) if self.curve else (poses[1] - poses[0])[None]
+        steepest = np.abs(slopes).max()
+        # 1.875 and 5.77 are the peak speed and acceleration of the ease curve below.
+        self.duration = max(1.875 * steepest / TOP_SPEED, np.sqrt(5.77 * steepest / TOP_ACCELERATION), 0.05)
+
+    def at(self, t: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Planned angles, speeds and accelerations, t seconds in."""
+        u = min(t / self.duration, 1.0)
+        s = u**3 * (10 - 15 * u + 6 * u**2)
+        ds = 30 * u**2 * (1 - u) ** 2 / self.duration
+        dds = 60 * u * (1 - u) * (1 - 2 * u) / self.duration**2
+        if self.curve is None:
+            slope, bend = self.poses[1] - self.poses[0], 0.0
+            place = self.poses[0] + slope * s
+        else:
+            place, slope, bend = self.curve(s), self.curve(s, 1), self.curve(s, 2)
+        return place, slope * ds, bend * ds**2 + slope * dds
+
+
+class _Arm:
+    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, name: str):
+        index = L.ARMS.index(name)
+        self.name = name
+        self.solver = ArmSolver(model, name)
+        self.planner = Planner(self.solver, name)
+        self.qpos = arm_joints(model, index)
+        self.dofs = np.array([model.joint(f"robot{index}_joint{k}").dofadr[0] for k in range(1, 8)])
+        self.motors = np.array([model.actuator(f"robot{index}_torq_j{k}").id for k in range(1, 8)])
+        self.limits = model.actuator_ctrlrange[self.motors, 1]
+        fingers = [model.actuator(f"gripper{index}_right_gripper_finger_joint{k}").id for k in (1, 2)]
+        data.ctrl[fingers] = OPEN
+        self.legs: list[_Leg] = []
+        self.leg_started = 0.0
+        self.behind_since: float | None = None
+        self.trouble: str | None = None
+        self.hold = data.qpos[self.qpos].copy()
+
+
+class Arms:
+    """Both arms. Call tick() over and over to make time pass; go_to() does that for you."""
+
+    def __init__(self, env: TableScene):
+        self.model, self.data = env.mj
+        mujoco.mj_forward(self.model, self.data)
+        self.arms = {name: _Arm(self.model, self.data, name) for name in L.ARMS}
+        self._stop = threading.Event()
+        self._stops = self._stops_handled = 0  # counted, so a quick resume can't revive a stopped move
+        self._mass = np.zeros((self.model.nv, self.model.nv))
+
+    # --- stopping -------------------------------------------------------------------------------
+
+    def stop(self) -> None:
+        """Freeze both arms now. Safe to call from any thread, and never waits for anything."""
+        self._stop.set()
+        self._stops += 1
+
+    def resume(self) -> None:
+        """Allow movement again. The interrupted plans are gone, so nothing moves until told to."""
+        self._stop.clear()
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    def _freeze(self) -> None:
+        for arm in self.arms.values():
+            if arm.legs:
+                arm.legs = []
+                arm.hold = self.data.qpos[arm.qpos].copy()
+
+    # --- moving ---------------------------------------------------------------------------------
+
+    def go_to(self, arm: str, spot: str, on_tick: Callable[[], None] | None = None) -> Result:
+        """Bring one hand to the grasping height above a named spot, and wait until it gets there."""
+        if spot not in L.SPOTS:
+            return Result(False, f"there is no spot called {spot}")
+        position = np.array(L.SPOTS[spot].position)
+        return self._go(arm, spot, lambda a, q: a.planner.to_place(q, position, spot), on_tick)
+
+    def go_home(self, arm: str, on_tick: Callable[[], None] | None = None) -> Result:
+        return self._go(arm, "its resting pose", lambda a, q: a.planner.home(q), on_tick)
+
+    def _go(self, name: str, goal: str, plan, on_tick) -> Result:
+        if name not in self.arms:
+            return Result(False, f"there is no {name} arm")
+        arm, began, stops = self.arms[name], self.data.time, self._stops
+        if self.stopped:
+            return Result(False, "stopped: the arms are frozen until someone resumes them")
+        arm.solver.see(self.data)
+        try:
+            legs = plan(arm, self.data.qpos[arm.qpos].copy())
+        except NoPath as problem:
+            return Result(False, str(problem))
+        target = arm.solver.at(legs[-1][-1] if legs else arm.hold)[0]
+        if self._stops != stops:
+            return Result(False, f"stopped before setting off for {goal}")
+        self.start(name, legs)
+
+        settle_until = None
+        while True:
+            self.tick()
+            if on_tick:
+                on_tick()
+            error, seconds = float(np.linalg.norm(self.hand(name) - target)), self.data.time - began
+            if self._stops != stops:
+                return Result(False, f"stopped on the way to {goal}", error, seconds)
+            if arm.trouble:
+                return Result(False, f"{arm.trouble} on the way to {goal}", error, seconds)
+            if arm.legs:
+                continue
+            settle_until = settle_until or self.data.time + SETTLE_TIME
+            still = np.abs(self.data.qvel[arm.dofs]).max() < 0.01
+            if (error < SETTLED and still) or self.data.time >= settle_until:
+                ok = error <= ARRIVED
+                reason = f"at {goal}" if ok else f"ended {error * 100:.1f} cm away from {goal}"
+                return Result(ok, reason, error, seconds)
+
+    def start(self, name: str, legs: Legs) -> None:
+        """Begin following some legs without waiting for them to finish."""
+        arm = self.arms[name]
+        arm.legs = [_Leg(leg) for leg in legs]
+        arm.leg_started, arm.behind_since, arm.trouble = self.data.time, None, None
+
+    def hand(self, name: str) -> np.ndarray:
+        """Where a hand really is, measured from the table centre."""
+        return self.data.site_xpos[self.arms[name].solver.site] - (0, 0, L.TABLE_HEIGHT)
+
+    def hand_velocity(self, name: str) -> np.ndarray:
+        arm, jac = self.arms[name], np.zeros((3, self.model.nv))
+        mujoco.mj_comPos(self.model, self.data)
+        mujoco.mj_jacSite(self.model, self.data, jac, None, arm.solver.site)
+        return jac @ self.data.qvel
+
+    def tick(self) -> None:
+        """Let 20 ms pass."""
+        for _ in range(STEPS_PER_TICK):
+            if self._stops != self._stops_handled:  # checked before every single physics step
+                self._stops_handled = self._stops
+                self._freeze()
+            mujoco.mj_step1(self.model, self.data)
+            mujoco.mj_fullM(self.model, self._mass, self.data.qM)
+            for arm in self.arms.values():
+                self._drive(arm)
+            mujoco.mj_step2(self.model, self.data)
+        mujoco.mj_kinematics(self.model, self.data)
+
+    def _drive(self, arm: _Arm) -> None:
+        angles, speeds = self.data.qpos[arm.qpos], self.data.qvel[arm.dofs]
+        plan, plan_speed, plan_acceleration = self._plan_now(arm)
+        self._check_blocked(arm, np.abs(plan - angles).max())
+        wanted = plan_acceleration + STIFFNESS * (plan - angles) + DAMPING * (plan_speed - speeds)
+        inertia = self._mass[np.ix_(arm.dofs, arm.dofs)]
+        carry = self.data.qfrc_bias[arm.dofs] - self.data.qfrc_passive[arm.dofs]  # gravity, spin, joint drag
+        self.data.ctrl[arm.motors] = np.clip(inertia @ wanted + carry, -arm.limits, arm.limits)
+
+    def _plan_now(self, arm: _Arm):
+        while arm.legs:
+            leg, elapsed = arm.legs[0], self.data.time - arm.leg_started
+            if elapsed < leg.duration:
+                return leg.at(elapsed)
+            arm.hold = leg.poses[-1].copy()
+            arm.legs.pop(0)
+            arm.leg_started += leg.duration
+        return arm.hold, np.zeros(7), np.zeros(7)
+
+    def _check_blocked(self, arm: _Arm, behind: float) -> None:
+        if not arm.legs or behind < BLOCKED_ERROR:
+            arm.behind_since = None
+            return
+        arm.behind_since = self.data.time if arm.behind_since is None else arm.behind_since
+        if self.data.time - arm.behind_since >= BLOCKED_TIME:
+            touching = self.bumps(arm.name)
+            arm.trouble = (
+                f"the {arm.name} arm was blocked by {', '.join(touching)}"
+                if touching
+                else f"the {arm.name} arm fell behind its plan without touching anything"
+            )
+            arm.legs = []
+            arm.hold = self.data.qpos[arm.qpos].copy()
+
+    def bumps(self, name: str) -> list[str]:
+        """Names of the things an arm is touching right now, other than itself."""
+        mine, found = self.arms[name].solver.mine, set()
+        for contact in self.data.contact[: self.data.ncon]:
+            a, b = int(contact.geom1), int(contact.geom2)
+            if mine[a] != mine[b] and contact.dist < 0:
+                other = b if mine[a] else a
+                found.add(self.model.body(self.model.geom_bodyid[other]).name)
+        return sorted(found)
