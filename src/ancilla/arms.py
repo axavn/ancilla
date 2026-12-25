@@ -35,6 +35,9 @@ SETTLE_TIME = 0.6
 BLOCKED_ERROR = 0.08  # radians behind the plan that means something is in the way
 BLOCKED_TIME = 0.10
 
+SHUT = (0.0, 0.0)
+GRIP_TIME = 1.0  # the most time to allow for the fingers to finish moving
+
 
 @dataclass(frozen=True)
 class Result:
@@ -42,7 +45,7 @@ class Result:
 
     ok: bool
     reason: str
-    error: float = float("nan")  # metres between the hand and where it should be
+    error: float = float("nan")  # metres between the hand (or the object being moved) and where it should be
     seconds: float = 0.0
 
 
@@ -83,8 +86,15 @@ class _Arm:
         self.dofs = np.array([model.joint(f"robot{index}_joint{k}").dofadr[0] for k in range(1, 8)])
         self.motors = np.array([model.actuator(f"robot{index}_torq_j{k}").id for k in range(1, 8)])
         self.limits = model.actuator_ctrlrange[self.motors, 1]
-        fingers = [model.actuator(f"gripper{index}_right_gripper_finger_joint{k}").id for k in (1, 2)]
-        data.ctrl[fingers] = OPEN
+        self.finger_motors = [
+            model.actuator(f"gripper{index}_right_gripper_finger_joint{k}").id for k in (1, 2)
+        ]
+        self.finger_dofs = [model.joint(f"gripper{index}_right_finger_joint{k}").dofadr[0] for k in (1, 2)]
+        self.finger_bodies = [
+            {f"gripper{index}_right_{side}finger", f"gripper{index}_right_finger_joint{k}_tip"}
+            for k, side in ((1, "left"), (2, "right"))
+        ]
+        data.ctrl[self.finger_motors] = OPEN
         self.legs: list[_Leg] = []
         self.leg_started = 0.0
         self.behind_since: float | None = None
@@ -106,7 +116,10 @@ class Arms:
     # --- stopping -------------------------------------------------------------------------------
 
     def stop(self) -> None:
-        """Freeze both arms now. Safe to call from any thread, and never waits for anything."""
+        """Freeze both arms now. Safe to call from any thread, and never waits for anything.
+
+        The fingers keep doing what they were doing: letting go would drop whatever they hold.
+        """
         self._stop.set()
         self._stops += 1
 
@@ -120,9 +133,12 @@ class Arms:
 
     def _freeze(self) -> None:
         for arm in self.arms.values():
-            if arm.legs:
-                arm.legs = []
-                arm.hold = self.data.qpos[arm.qpos].copy()
+            self._freeze_arm(arm)
+
+    def _freeze_arm(self, arm: _Arm) -> None:
+        if arm.legs:
+            arm.legs = []
+            arm.hold = self.data.qpos[arm.qpos].copy()
 
     # --- moving ---------------------------------------------------------------------------------
 
@@ -131,20 +147,33 @@ class Arms:
         if spot not in L.SPOTS:
             return Result(False, f"there is no spot called {spot}")
         position = np.array(L.SPOTS[spot].position)
-        return self._go(arm, spot, lambda a, q: a.planner.to_place(q, position, spot), on_tick)
+        return self.follow(arm, spot, lambda planner, q: planner.to_place(q, position, spot), on_tick)
 
     def go_home(self, arm: str, on_tick: Callable[[], None] | None = None) -> Result:
-        return self._go(arm, "its resting pose", lambda a, q: a.planner.home(q), on_tick)
+        return self.follow(arm, "its resting pose", lambda planner, q: planner.home(q), on_tick)
 
-    def _go(self, name: str, goal: str, plan, on_tick) -> Result:
+    def follow(
+        self,
+        name: str,
+        goal: str,
+        plan: Callable[[Planner, np.ndarray], Legs],
+        on_tick: Callable[[], None] | None = None,
+        target: str | None = None,
+        watch: Callable[[], str | None] | None = None,
+    ) -> Result:
+        """Make a plan, follow it and wait until it is done.
+
+        `target` is the object being reached for. `watch` is asked after every tick whether something has
+        gone wrong; if it answers with a reason, the arm stops there.
+        """
         if name not in self.arms:
             return Result(False, f"there is no {name} arm")
         arm, began, stops = self.arms[name], self.data.time, self._stops
         if self.stopped:
             return Result(False, "stopped: the arms are frozen until someone resumes them")
-        arm.solver.see(self.data)
+        arm.solver.see(self.data, target)
         try:
-            legs = plan(arm, self.data.qpos[arm.qpos].copy())
+            legs = plan(arm.planner, self.data.qpos[arm.qpos].copy())
         except NoPath as problem:
             return Result(False, str(problem))
         target = arm.solver.at(legs[-1][-1] if legs else arm.hold)[0]
@@ -162,6 +191,9 @@ class Arms:
                 return Result(False, f"stopped on the way to {goal}", error, seconds)
             if arm.trouble:
                 return Result(False, f"{arm.trouble} on the way to {goal}", error, seconds)
+            if watch and (problem := watch()):
+                self._freeze_arm(arm)
+                return Result(False, f"{problem} on the way to {goal}", error, seconds)
             if arm.legs:
                 continue
             settle_until = settle_until or self.data.time + SETTLE_TIME
@@ -170,6 +202,33 @@ class Arms:
                 ok = error <= ARRIVED
                 reason = f"at {goal}" if ok else f"ended {error * 100:.1f} cm away from {goal}"
                 return Result(ok, reason, error, seconds)
+
+    def grip(self, name: str, shut: bool, on_tick: Callable[[], None] | None = None) -> Result:
+        """Close or open the fingers and wait until they stop moving."""
+        arm, began, stops = self.arms[name], self.data.time, self._stops
+        if self.stopped:
+            return Result(False, "stopped: the arms are frozen until someone resumes them")
+        self.data.ctrl[arm.finger_motors] = SHUT if shut else OPEN
+        still_for = 0
+        while still_for < 3 and self.data.time - began < GRIP_TIME:
+            self.tick()
+            if on_tick:
+                on_tick()
+            if self._stops != stops:
+                return Result(False, f"stopped while {'closing' if shut else 'opening'} the fingers")
+            still_for = still_for + 1 if np.abs(self.data.qvel[arm.finger_dofs]).max() < 0.005 else 0
+        return Result(True, "fingers shut" if shut else "fingers open", seconds=self.data.time - began)
+
+    def pinching(self, name: str) -> set[str]:
+        """Names of the loose objects that both fingers are touching right now."""
+        arm, touched = self.arms[name], [set(), set()]
+        for contact in self.data.contact[: self.data.ncon]:
+            pair = int(contact.geom1), int(contact.geom2)
+            for geom, other in (pair, pair[::-1]):
+                for finger, bodies in enumerate(arm.finger_bodies):
+                    if arm.solver.owner[geom] in bodies and arm.solver.loose[other]:
+                        touched[finger].add(str(arm.solver.owner[other]))
+        return touched[0] & touched[1]
 
     def start(self, name: str, legs: Legs) -> None:
         """Begin following some legs without waiting for them to finish."""
@@ -236,7 +295,7 @@ class Arms:
 
     def bumps(self, name: str) -> list[str]:
         """Names of the things an arm is touching right now, other than itself."""
-        mine, found = self.arms[name].solver.mine, set()
+        mine, found = self.arms[name].solver.arm_geoms, set()
         for contact in self.data.contact[: self.data.ncon]:
             a, b = int(contact.geom1), int(contact.geom2)
             if mine[a] != mine[b] and contact.dist < 0:

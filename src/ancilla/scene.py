@@ -57,6 +57,7 @@ class TableScene(TwoArmEnv):
         self._add_furniture()
         self._set_lighting()
         self._remove_air()
+        self._limit_memory()
         for name in self.object_names:
             add_object(name, self.model.worldbody, self.model.asset)
 
@@ -109,6 +110,14 @@ class TableScene(TwoArmEnv):
         placeholder inertia, which makes them look like 2.4 m cubes pushing through the air.
         """
         self.model.root.find("option").set("density", "0")
+
+    def _limit_memory(self) -> None:
+        """Reserve 64 MB for each copy of the simulation. robosuite's settings reserve 1.3 GB and use 2 MB."""
+        size = self.model.root.find("size")
+        if size is None:
+            size = ET.SubElement(self.model.root, "size")
+        size.attrib.clear()
+        size.set("memory", "64M")
 
     def _static(self, name: str, x: float, y: float) -> Shapes:
         body = ET.SubElement(self.model.worldbody, "body", name=name, pos=fmt((x, y, L.TABLE_HEIGHT)))

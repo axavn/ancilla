@@ -7,7 +7,7 @@ from itertools import pairwise
 
 import numpy as np
 
-from .reach import CLEARANCE, HOME, JOINT_MARGIN, ArmSolver, Reach, reach_spot
+from .reach import CLEARANCE, GRASP_HEIGHT, HOME, JOINT_MARGIN, ArmSolver, Reach, reach_spot
 
 TRAVEL_HEIGHT = 0.30  # the hand crosses the table at least this high, clear of the bin and tall objects
 CHECK_EVERY = np.radians(2)  # test for bumps at least this often along the way
@@ -26,16 +26,22 @@ class Planner:
         self.solver, self.arm = solver, arm
         self._ways_down: dict[tuple[float, ...], list[Reach]] = {}
 
-    def to_place(self, joints: np.ndarray, position, name: str) -> Legs:
-        """Legs from the current joint angles to just above a surface at `position`."""
-        down = self._way_down(tuple(float(v) for v in position))
-        if down is None:
-            raise NoPath(f"the {self.arm} arm can't reach {name}")
-        last = np.array([pose.joints for pose in down])
-        for climb in self._lifts(last[0]):  # come down the whole way from travelling height, not just the end
+    def to_place(
+        self,
+        joints: np.ndarray,
+        position,
+        name: str,
+        height: float = GRASP_HEIGHT,
+        travel: float = TRAVEL_HEIGHT,
+    ) -> Legs:
+        """Legs from the current joint angles to `height` above a surface, crossing at `travel` height."""
+        last = np.array([pose.joints for pose in self.way_down(position, name, height)])
+        for climb in self._lifts(
+            last[0], travel
+        ):  # come down the whole way from travelling height, not just the end
             whole = last if climb is None else np.concatenate([climb[::-1], last[1:]])
             try:
-                return [*self._across(joints, whole[0], name), whole]
+                return [*self._across(joints, whole[0], name, travel), whole]
             except NoPath:
                 continue
         raise NoPath(f"the {self.arm} arm has no clear way to {name}")
@@ -43,18 +49,47 @@ class Planner:
     def home(self, joints: np.ndarray) -> Legs:
         return self._across(joints, HOME, "its resting pose")
 
-    def _way_down(self, position) -> list[Reach] | None:
-        known = self._ways_down.get(position)
+    def up(self, joints: np.ndarray) -> Legs:
+        """Straight up and out of the way."""
+        for lift in self._lifts(joints, TRAVEL_HEIGHT):
+            return [] if lift is None else [lift]
+        raise NoPath(f"the {self.arm} arm has no clear way up")
+
+    def way_down(self, position, name: str, height: float = GRASP_HEIGHT) -> list[Reach]:
+        """The last stretch, straight down. Raises NoPath with the reason if there isn't one."""
+        key = (*(round(float(v), 5) for v in position), round(height, 5))
+        known = self._ways_down.get(key)
         if known and all(self._clear(pose.joints, 0.0) for pose in known):
             return known
-        found = reach_spot(self.solver, position)
+        found = reach_spot(self.solver, position, height)
         if found:
-            self._ways_down[position] = found
-        return found
+            self._ways_down[key] = found
+            return found
+        in_the_way = self._what_is_in_the_way(position, height)
+        if in_the_way:
+            raise NoPath(
+                f"the {self.arm} arm can't get to {name} because of the {' and the '.join(in_the_way)}"
+            )
+        raise NoPath(f"the {self.arm} arm can't reach {name}")
 
-    def _across(self, start: np.ndarray, end: np.ndarray, name: str) -> Legs:
+    def _what_is_in_the_way(self, position, height: float) -> list[str]:
+        """The loose objects that spoil an otherwise good way down, if that is what the problem is."""
+        solver = self.solver
+        obstacles = solver.loose & ~solver.held & ~solver.target
+        if solver.ignored[obstacles].all():
+            return []
+        solver.ignored[obstacles] = True
+        way = reach_spot(solver, position, height)
+        solver.ignored[obstacles] = False
+        hit = set()
+        for pose in way or []:
+            solver.at(pose.joints)
+            hit.update(name for pair in solver.touching() for name in pair)
+        return sorted(hit & set(solver.owner[obstacles]))
+
+    def _across(self, start: np.ndarray, end: np.ndarray, name: str, travel: float = TRAVEL_HEIGHT) -> Legs:
         """Lift, then travel, straight there if nothing is in the way and by way of the resting pose if not."""
-        for lift in self._lifts(start):
+        for lift in self._lifts(start, travel):
             top = start if lift is None else lift[-1]
             for stops in ([top, end], [top, HOME, end]):
                 hops = [np.array(hop) for hop in pairwise(stops)]
@@ -63,14 +98,14 @@ class Planner:
                     return [leg for leg in legs if np.abs(leg[-1] - leg[0]).max() > 1e-3]
         raise NoPath(f"the {self.arm} arm has no clear way to {name}")
 
-    def _lifts(self, start: np.ndarray):
+    def _lifts(self, start: np.ndarray, travel: float):
         """Ways to raise the hand before travelling, highest first. None means it is high enough already."""
         position, rotation = self.solver.at(start)
-        if position[2] >= TRAVEL_HEIGHT - 0.005:
+        if position[2] >= travel - 0.005:
             yield None
             return
         here = Reach(start, 0.0, max(self.solver.room(start), JOINT_MARGIN))
-        for height in (TRAVEL_HEIGHT, position[2] + 0.12, position[2] + 0.06):
+        for height in (travel, position[2] + 0.12, position[2] + 0.06):
             path = self.solver.straight_line(here, position, (*position[:2], height), rotation)
             if path is not None:
                 yield np.array([pose.joints for pose in path])

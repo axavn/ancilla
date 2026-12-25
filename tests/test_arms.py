@@ -7,7 +7,6 @@ import pytest
 
 from ancilla import layout as L
 from ancilla.arms import ARRIVED, Arms
-from ancilla.objects import OBJECTS
 from ancilla.scene import TableScene
 
 
@@ -126,14 +125,28 @@ def test_stop_from_another_thread(arms):
     assert "stopped" in results[-1].reason
 
 
-def test_blocked_arm_says_what_is_in_the_way():
-    env, arms = new_arms(tuple(OBJECTS))
-    for i, name in enumerate(OBJECTS):
-        env.place(name, (0.30, -0.6 - i, 0.0) if name != "textbook" else (0.30, -0.22, 0.0))
-    book = env.sim.model.body_name2id("textbook")
-    dof = env.sim.model.body_dofadr[book]
-    env.sim.model.dof_damping[dof : dof + 6] = 1e6  # hold the book fast, so that it can't just be pushed over
+def test_object_on_the_spot_is_seen_before_setting_off():
+    env, arms = new_arms(("textbook",))
+    env.place("textbook", L.SPOTS["table_left"].position)
     result = arms.go_to("left", "table_left")
+    assert not result.ok
+    assert result.reason == "the left arm can't get to table_left because of the textbook"
+
+
+def test_blocked_arm_says_what_is_in_the_way():
+    """The book appears after the path was planned, so the hand really does run into it."""
+    env, arms = new_arms(("textbook",))
+    env.place("textbook", L.SPOTS["back_right"].position)
+    dof = env.sim.model.body_dofadr[env.sim.model.body_name2id("textbook")]
+    env.sim.model.dof_damping[dof : dof + 6] = 1e6  # hold it fast, so that it can't just be pushed over
+    appeared = []
+
+    def on_tick():
+        if not appeared:
+            appeared.append(True)
+            env.place("textbook", L.SPOTS["table_left"].position)
+
+    result = arms.go_to("left", "table_left", on_tick)
     assert not result.ok
     assert "blocked by" in result.reason
     assert "textbook" in result.reason

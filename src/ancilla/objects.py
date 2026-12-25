@@ -93,14 +93,17 @@ class ObjectType:
     build: Callable[[Shapes], None]
     radius: float  # room it needs on the table, for placing things without overlap
     height: float
+    grasp: float | None = None  # how far above its base the fingers close; None means not learnt yet
 
 
+# The can is held near its top: any lower and it would hit the palm, which is only 3 cm above the
+# fingertips. Held above its middle, it also hangs steadily rather than swinging over.
 OBJECTS: dict[str, ObjectType] = {
     "mug": ObjectType(_mug, 0.065, 0.095),
     "textbook": ObjectType(_textbook, 0.125, 0.17),
     "bowl": ObjectType(_bowl, 0.080, 0.060),
     "pill_bottle": ObjectType(_pill_bottle, 0.030, 0.081),
-    "can": ObjectType(_can, 0.040, 0.122),
+    "can": ObjectType(_can, 0.040, 0.122, grasp=0.10),
 }
 
 

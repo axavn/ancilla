@@ -18,6 +18,7 @@ from .scene import HOME
 POSITION_TOLERANCE = 0.001  # 1 mm
 ANGLE_TOLERANCE = np.radians(0.5)
 CLEARANCE = 0.02  # while travelling, keep this far from everything else
+GAP = 0.005  # and even close to a spot, keep this far from loose objects
 OPEN = (0.04, -0.04)  # finger joint positions with the gripper fully open
 JOINT_MARGIN = np.radians(3)  # stay this far from every joint limit
 COMFORTABLE = np.radians(20)  # stop looking for a better pose once every joint has this much room
@@ -60,20 +61,68 @@ class ArmSolver:
         joints = [model.joint(f"robot{index}_joint{i}") for i in range(1, 8)]
         self.qpos = np.array([j.qposadr[0] for j in joints])
         self.dofs = np.array([j.dofadr[0] for j in joints])
+        self.fingers = finger_joints(model, index)
         self.low, self.high = np.array([j.range for j in joints]).T
         for i in range(2):  # until see() says otherwise, both arms are in their resting pose
             self.data.qpos[arm_joints(model, i)] = HOME
             self.data.qpos[finger_joints(model, i)] = OPEN
-        self.other = np.concatenate([arm_joints(model, 1 - index), finger_joints(model, 1 - index)])
-        owner = [model.body(model.geom_bodyid[g]).name for g in range(model.ngeom)]
-        self.mine = np.array([n.startswith((f"robot{index}_", f"gripper{index}_")) for n in owner])
-        # Loose objects are ignored: this asks about the layout, not about today's clutter.
+        self.owner = np.array([model.body(model.geom_bodyid[g]).name for g in range(model.ngeom)])
+        self.arm_geoms = np.array([n.startswith((f"robot{index}_", f"gripper{index}_")) for n in self.owner])
+        self.hand_geoms = np.array([n.startswith(f"gripper{index}_") for n in self.owner])
         self.loose = np.array([model.body_dofnum[model.body_rootid[b]] == 6 for b in model.geom_bodyid])
-        self.model.geom_margin[self.mine] = CLEARANCE  # notice near misses, not only bumps
+        self.margins = model.geom_margin.copy()
+        # Until see() is called, loose objects are ignored: that asks about the layout, not today's clutter.
+        self.ignored = self.loose.copy()
+        self.let_go()
 
-    def see(self, data: mujoco.MjData) -> None:
-        """Update where the other arm is."""
-        self.data.qpos[self.other] = data.qpos[self.other]
+    def see(self, data: mujoco.MjData, target: str | None = None) -> None:
+        """Update where everything else is. The hand may come right up to the target, but not hit it."""
+        fingers = self.data.qpos[self.fingers].copy()  # planned as if open, which needs the most room
+        self.data.qpos[:] = data.qpos
+        self.data.qpos[self.fingers] = fingers
+        self.ignored[:] = False
+        self.target = self.owner == (target or "")
+
+    def carry(self, name: str, data: mujoco.MjData) -> None:
+        """From now on, treat an object as part of the hand, held just as it is held in `data`."""
+        body = self.model.body(name)
+        self.held = self.owner == name
+        self.held_qpos = self.model.jnt_qposadr[body.jntadr[0]]
+        hand = data.site_xmat[self.site].reshape(3, 3)
+        self.held_offset = hand.T @ (data.xpos[body.id] - data.site_xpos[self.site])
+        self.held_turn = hand.T @ data.xmat[body.id].reshape(3, 3)
+        self.mine = self.arm_geoms | self.held
+        self._notice_near_misses()
+
+    def is_near(self, name: str, position, distance: float) -> bool:
+        """Is any solid part of an object within `distance` of an upright line through `position`?"""
+        for g in np.flatnonzero(self.owner == name):
+            if not self.model.geom_contype[g]:
+                continue
+            # Slide the line's height through the part, so tall and short things are treated alike.
+            z = self.data.geom_xpos[g][2]
+            point = np.array([position[0], position[1], z])
+            local = self.data.geom_xmat[g].reshape(3, 3).T @ (point - self.data.geom_xpos[g])
+            outside = np.maximum(np.abs(local) - self.model.geom_aabb[g][3:], 0)
+            if np.linalg.norm(outside) < distance:
+                return True
+        return False
+
+    def let_go(self) -> None:
+        self.held, self.held_qpos = np.zeros(len(self.owner), bool), None
+        self.target = np.zeros(len(self.owner), bool)
+        self.mine = self.arm_geoms.copy()
+        self._notice_near_misses()
+
+    def _notice_near_misses(self) -> None:
+        self.model.geom_margin[:] = np.where(self.mine, CLEARANCE, self.margins)
+
+    def _move_held_object(self) -> None:
+        hand, quat = self.data.site_xmat[self.site].reshape(3, 3), np.zeros(4)
+        mujoco.mju_mat2Quat(quat, (hand @ self.held_turn).ravel())
+        place = self.data.site_xpos[self.site] + hand @ self.held_offset
+        self.data.qpos[self.held_qpos : self.held_qpos + 7] = [*place, *quat]
+        mujoco.mj_kinematics(self.model, self.data)
 
     def at(self, joints) -> tuple[np.ndarray, np.ndarray]:
         """Hand position (from the table centre) and rotation for some joint angles."""
@@ -155,14 +204,26 @@ class ArmSolver:
 
         With a clearance (at most CLEARANCE), also anything else that is closer than that.
         """
+        if self.held_qpos is not None:
+            self._move_held_object()
         mujoco.mj_collision(self.model, self.data)
         hits = []
         for c in self.data.contact[: self.data.ncon]:
             a, b = int(c.geom1), int(c.geom2)
-            if self.loose[a] or self.loose[b] or not (self.mine[a] or self.mine[b]):
+            if self.ignored[a] or self.ignored[b] or not (self.mine[a] or self.mine[b]):
                 continue
-            if c.dist < (0.0 if self.mine[a] and self.mine[b] else clearance):
-                hits.append((self.model.geom(a).name, self.model.geom(b).name))
+            if (self.held[a] and self.hand_geoms[b]) or (self.held[b] and self.hand_geoms[a]):
+                continue  # the fingers are meant to touch what they hold
+            if self.mine[a] and self.mine[b]:
+                room = 0.0
+            else:
+                other = b if self.mine[a] else a
+                if self.target[other]:
+                    room = 0.0
+                else:
+                    room = max(clearance, GAP) if self.loose[other] else clearance
+            if c.dist < room:
+                hits.append((str(self.owner[a]), str(self.owner[b])))
         return hits
 
 
@@ -178,9 +239,9 @@ GRASP_HEIGHT = 0.05  # how far above a surface the fingers close
 BACK_OFF = 0.12  # the hand arrives this far above first, then moves straight down
 
 
-def reach_spot(solver: ArmSolver, position) -> list[Reach] | None:
-    """The comfiest way straight down to a place: poses from waiting above to being there, or None."""
-    at = np.array(position) + (0, 0, GRASP_HEIGHT)
+def reach_spot(solver: ArmSolver, position, height: float = GRASP_HEIGHT) -> list[Reach] | None:
+    """The comfiest way straight down to `height` above a place: poses from waiting above to being there."""
+    at = np.array(position) + (0, 0, height)
     best, best_room = None, 0.0
     for rotation in hands_down():
         for there in solver.solutions(at, rotation):

@@ -31,6 +31,11 @@ class Spot:
     arms: tuple[str, ...]  # arms that must be able to reach it
     description: str
 
+    @property
+    def is_container(self) -> bool:
+        """Things are dropped into the tub and the bin, and set down everywhere else."""
+        return self.position[2] > 0
+
 
 SPOTS: dict[str, Spot] = {
     spot.name: spot
@@ -51,6 +56,17 @@ SPOTS: dict[str, Spot] = {
         Spot("trash_bin", (*BIN_CENTRE, BIN_HEIGHT), ARMS, "bin for rubbish"),
     )
 }
+
+
+def is_inside(spot: str, position) -> bool:
+    """Is this point inside the tub or the bin?"""
+    (x, y, z), (cx, cy, rim) = position, SPOTS[spot].position
+    if not 0 <= z < rim:
+        return False
+    if spot == "trash_bin":
+        return (x - cx) ** 2 + (y - cy) ** 2 < BIN_RADIUS**2
+    return abs(x - cx) < TUB_SIZE[0] / 2 and abs(y - cy) < TUB_SIZE[1] / 2
+
 
 # Objects start somewhere in this rectangle (x range, y range), but not right beside an arm's base:
 # an arm can't fold up tightly enough to reach down next to itself.
