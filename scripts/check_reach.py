@@ -26,7 +26,7 @@ def _spare(job: tuple[str, L.Spot]) -> float | None:
     from ancilla.reach import reach_spot
 
     arm, spot = job
-    found = reach_spot(_solvers[arm], spot)
+    found = reach_spot(_solvers[arm], spot.position)
     return float(np.degrees(min(pose.margin for pose in found))) if found else None
 
 
@@ -36,10 +36,10 @@ def main() -> int:
 
     started, failures = time.time(), []
     spots = list(L.SPOTS.values())
-    xs, ys = np.linspace(*L.START_AREA[0], 5), np.linspace(*L.START_AREA[1], 9)
-    grid = [L.Spot("", (x, y, 0.0), "above", (), "") for x in xs for y in ys]
+    xs, ys = np.linspace(*L.START_AREA[0], 5), np.linspace(*L.START_AREA[1], 11)
+    grid = [L.Spot("", (x, y, 0.0), (), "") for x in xs for y in ys]
     starts = [
-        L.Spot(f"{name} (start {seed})", (x, y, 0.0), "above", (), "")
+        L.Spot(f"{name} (start {seed})", (x, y, 0.0), (), "")
         for seed in range(10)
         for name, (x, y, _) in random_start(tuple(OBJECTS), np.random.default_rng(seed)).items()
     ]

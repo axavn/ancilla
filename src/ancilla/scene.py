@@ -16,14 +16,14 @@ from .shapes import Shapes, fmt
 HOME = np.array([0.0, -0.55, 0.0, -2.45, 0.0, 1.90, np.pi / 4])
 
 CAMERAS = {  # name: (position, point it looks at), measured from the middle of the table top
-    "user": ((1.45, 0.0, 1.05), (-0.05, 0.0, 0.10)),
+    "user": ((1.55, 0.0, 1.15), (-0.05, 0.0, 0.10)),
     "corner": ((1.15, 1.25, 0.95), (-0.05, 0.0, 0.10)),
-    "above": ((0.05, 0.0, 2.05), (0.0, 0.0, 0.0)),
+    "above": ((0.05, 0.0, 2.25), (0.0, 0.0, 0.0)),
 }
 
 
 class TableScene(TwoArmEnv):
-    """Two arms, a table, two shelves, a dish tub, a bin and the objects."""
+    """Two arms, a table, a dish tub, a bin and the objects."""
 
     def __init__(self, objects: tuple[str, ...] = tuple(OBJECTS), **kwargs):
         self.object_names = tuple(objects)
@@ -60,10 +60,9 @@ class TableScene(TwoArmEnv):
             add_object(name, self.model.worldbody, self.model.asset)
 
     def _add_looks(self, arena: TableArena) -> None:
-        for name, rgb in {"wood": "0.80 0.64 0.45", "shelf": "0.47 0.33 0.22"}.items():
-            ET.SubElement(
-                arena.asset, "material", name=name, rgba=f"{rgb} 1", specular="0.15", shininess="0.2"
-            )
+        ET.SubElement(
+            arena.asset, "material", name="wood", rgba="0.80 0.64 0.45 1", specular="0.15", shininess="0.2"
+        )
         arena.table_visual.set("material", "wood")
         for name, (eye, target) in CAMERAS.items():
             eye, target = np.array(eye), np.array(target)
@@ -107,17 +106,6 @@ class TableScene(TwoArmEnv):
         return Shapes(body, self.model.asset)
 
     def _add_furniture(self) -> None:
-        half = L.SHELF_BOARD / 2
-        depth, width = L.SHELF_SIZE[0] / 2, L.SHELF_SIZE[1] / 2
-        top = L.SHELF_LEVELS["high"]
-        for side in L.ARMS:
-            shelf = self._static(f"{side}_shelf", *L.SHELF_CENTRE[side])
-            for level in L.SHELF_LEVELS.values():
-                shelf.box((depth, width, half), (0, 0, level - half), material="shelf")
-            for end in (-1, 1):
-                shelf.box((depth, half, top / 2), (0, end * (width - half), top / 2), material="shelf")
-            shelf.box((half, width, top / 2 + 0.03), (half - depth, 0, top / 2 + 0.03), material="shelf")
-
         tub, (d, w, h), wall = self._static("dish_tub", *L.TUB_CENTRE), L.TUB_SIZE, 0.004
         grey = (0.55, 0.62, 0.68, 1)
         tub.box((d / 2, w / 2, wall), (0, 0, wall), rgba=grey)
@@ -184,9 +172,14 @@ def random_start(names, rng: np.random.Generator) -> dict[str, tuple[float, floa
             for _ in range(50):
                 x, y = rng.uniform(x0, x1), rng.uniform(y0, y1)
                 gap = 0.02
-                if L.can_start_at(x, y) and all(
-                    np.hypot(x - px, y - py) > OBJECTS[name].radius + OBJECTS[other].radius + gap
-                    for other, (px, py, _) in placed.items()
+                in_front = x - OBJECTS[name].radius >= L.CONTAINERS_FRONT + gap
+                if (
+                    in_front
+                    and L.can_start_at(x, y)
+                    and all(
+                        np.hypot(x - px, y - py) > OBJECTS[name].radius + OBJECTS[other].radius + gap
+                        for other, (px, py, _) in placed.items()
+                    )
                 ):
                     placed[name] = (x, y, rng.uniform(-np.pi, np.pi))
                     break

@@ -6,68 +6,55 @@ Positions are in metres from the middle of the table top, seen from the user's c
 
 from dataclasses import dataclass
 
-TABLE_SIZE = (1.0, 1.6, 0.05)  # depth, width, thickness
+TABLE_SIZE = (1.0, 1.8, 0.05)  # depth, width, thickness
 TABLE_HEIGHT = 0.8  # table top above the floor
 
 # The arms are bolted to the table, one at each end, facing each other.
 ARMS = ("left", "right")
-ARM_BASE = {"left": (0.05, -0.55), "right": (0.05, 0.55)}
+ARM_BASE = {"left": (0.05, -0.65), "right": (0.05, 0.65)}
 
-# Two-level shelves, open at the front (towards the user) and above the top board.
-SHELF_CENTRE = {"left": (-0.36, -0.44), "right": (-0.36, 0.44)}
-SHELF_SIZE = (0.24, 0.34)  # depth, width
-SHELF_LEVELS = {"low": 0.02, "high": 0.30}  # height of each board's upper surface
-SHELF_BOARD = 0.015  # board thickness
-
-TUB_CENTRE = (-0.30, -0.12)
-TUB_SIZE = (0.26, 0.24, 0.12)  # depth, width, height
-BIN_CENTRE = (-0.30, 0.12)
-BIN_RADIUS, BIN_HEIGHT = 0.09, 0.20
+# Side by side, and level with the arms rather than at the back edge: any further back and the far arm
+# can't reach across to the other one.
+TUB_CENTRE = (-0.10, -0.105)
+TUB_SIZE = (0.20, 0.20, 0.12)  # depth, width, height
+BIN_CENTRE = (-0.10, 0.10)
+BIN_RADIUS, BIN_HEIGHT = 0.085, 0.20
+CONTAINERS_FRONT = TUB_CENTRE[0] + TUB_SIZE[0] / 2  # nothing may start behind this line
 
 
 @dataclass(frozen=True)
 class Spot:
-    """A named place the agent can choose."""
+    """A named place the agent can choose. The hand always comes straight down on it."""
 
     name: str
-    position: tuple[float, float, float]  # the surface an object rests on (or drops through, for bins)
-    approach: str  # "above": the hand comes straight down. "front": it reaches in from the user's side.
+    position: tuple[float, float, float]  # the surface an object rests on, or the rim it drops past
     arms: tuple[str, ...]  # arms that must be able to reach it
     description: str
-
-
-def _shelf_spot(side: str, level: str) -> Spot:
-    x, y = SHELF_CENTRE[side]
-    approach = "above" if level == "high" else "front"
-    return Spot(
-        f"{side}_shelf_{level}",
-        (x, y, SHELF_LEVELS[level]),
-        approach,
-        (side,),
-        f"{level} level of the {side} shelf",
-    )
 
 
 SPOTS: dict[str, Spot] = {
     spot.name: spot
     for spot in (
-        Spot("table_left", (0.30, -0.20, 0.0), "above", ("left",), "in front of the user, to the left"),
-        Spot("table_centre", (0.30, 0.0, 0.0), "above", ARMS, "right in front of the user"),
-        Spot("table_right", (0.30, 0.20, 0.0), "above", ("right",), "in front of the user, to the right"),
-        Spot("left_side", (0.36, -0.42, 0.0), "above", ("left",), "close by on the left, out of the way"),
-        Spot("right_side", (0.36, 0.42, 0.0), "above", ("right",), "close by on the right, out of the way"),
-        _shelf_spot("left", "low"),
-        _shelf_spot("left", "high"),
-        _shelf_spot("right", "low"),
-        _shelf_spot("right", "high"),
-        Spot("dish_tub", (*TUB_CENTRE, TUB_SIZE[2]), "above", ARMS, "tub for dirty dishes"),
-        Spot("trash_bin", (*BIN_CENTRE, BIN_HEIGHT), "above", ARMS, "bin for rubbish"),
+        # In front of the user: things they are about to use.
+        Spot("table_left", (0.30, -0.22, 0.0), ("left",), "in front of the user, to the left"),
+        Spot("table_centre", (0.30, 0.0, 0.0), ARMS, "right in front of the user"),
+        Spot("table_right", (0.30, 0.22, 0.0), ("right",), "in front of the user, to the right"),
+        # Beside the user: close by but out of the way.
+        Spot("left_side", (0.36, -0.46, 0.0), ("left",), "close by on the left, out of the way"),
+        Spot("right_side", (0.36, 0.46, 0.0), ("right",), "close by on the right, out of the way"),
+        # The back row: things put away.
+        Spot("back_left_corner", (-0.32, -0.48, 0.0), ("left",), "put away at the back, far left"),
+        Spot("back_left", (-0.32, -0.26, 0.0), ("left",), "put away at the back, on the left"),
+        Spot("back_right", (-0.32, 0.26, 0.0), ("right",), "put away at the back, on the right"),
+        Spot("back_right_corner", (-0.32, 0.48, 0.0), ("right",), "put away at the back, far right"),
+        Spot("dish_tub", (*TUB_CENTRE, TUB_SIZE[2]), ARMS, "tub for dirty dishes"),
+        Spot("trash_bin", (*BIN_CENTRE, BIN_HEIGHT), ARMS, "bin for rubbish"),
     )
 }
 
 # Objects start somewhere in this rectangle (x range, y range), but not right beside an arm's base:
 # an arm can't fold up tightly enough to reach down next to itself.
-START_AREA = ((0.10, 0.42), (-0.36, 0.36))
+START_AREA = ((0.10, 0.42), (-0.46, 0.46))
 TOO_CLOSE = 0.30
 
 

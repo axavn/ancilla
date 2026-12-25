@@ -1,14 +1,12 @@
-"""Pictures that explain the layout, saved into outputs/.   uv run python scripts/draw_layout.py"""
+"""A picture with every named spot labelled, saved into outputs/.   uv run python scripts/draw_layout.py"""
 
 from pathlib import Path
 
-import imageio.v2 as imageio
 import mujoco
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from ancilla import layout as L
-from ancilla.reach import ArmSolver, reach_spot
 from ancilla.scene import TableScene
 
 OUTPUTS = Path(__file__).resolve().parent.parent / "outputs"
@@ -42,21 +40,13 @@ def main() -> None:
     for spot in L.SPOTS.values():
         x, y = to_pixel(model, "user", spot.position, *image.size)
         draw.ellipse((x - 5, y - 5, x + 5, y + 5), fill="#ff5a36", outline="white")
-        box = draw.textbbox((x, y + 18), spot.name, font=font, anchor="mm")
+        label = y - 20 if "corner" in spot.name else y + 18  # keep neighbours from overlapping
+        box = draw.textbbox((x, label), spot.name, font=font, anchor="mm")
         draw.rounded_rectangle((box[0] - 6, box[1] - 4, box[2] + 6, box[3] + 4), 5, fill="#1b1f24")
-        draw.text((x, y + 18), spot.name, font=font, fill="white", anchor="mm")
+        draw.text((x, label), spot.name, font=font, fill="white", anchor="mm")
     image.save(OUTPUTS / "spots.png")
 
-    # The hardest reach, with both arms in their low shelves.
-    env.reset()
-    model, data = env.mj  # a reset builds a new simulation, so the old pair is out of date
-    for index, arm in enumerate(L.ARMS):
-        path = reach_spot(ArmSolver(model, arm), L.SPOTS[f"{arm}_shelf_low"])
-        for k in range(7):
-            data.qpos[model.joint(f"robot{index}_joint{k + 1}").qposadr[0]] = path[-1].joints[k]
-    mujoco.mj_forward(model, data)
-    imageio.imwrite(OUTPUTS / "low_shelf.png", env.picture("corner"))
-    print("saved spots.png and low_shelf.png in", OUTPUTS)
+    print("saved", OUTPUTS / "spots.png")
 
 
 if __name__ == "__main__":

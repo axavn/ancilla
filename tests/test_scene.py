@@ -65,6 +65,8 @@ def test_random_starts_do_not_overlap_and_repeat():
         placed = random_start(tuple(OBJECTS), np.random.default_rng(seed))
         assert placed == random_start(tuple(OBJECTS), np.random.default_rng(seed))
         names = list(placed)
+        for name, (x, _, _) in placed.items():
+            assert x - OBJECTS[name].radius > L.CONTAINERS_FRONT, f"{name} starts against the tub or bin"
         for i, a in enumerate(names):
             for b in names[i + 1 :]:
                 gap = np.hypot(placed[a][0] - placed[b][0], placed[a][1] - placed[b][1])
@@ -72,7 +74,7 @@ def test_random_starts_do_not_overlap_and_repeat():
 
 
 def test_fingers_open_sideways(env, solvers):
-    """Guards against turning the hand the wrong way round, which once made the low shelf look unreachable."""
+    """Guards against turning the hand the wrong way round, which once made a good layout look impossible."""
     solver = solvers["left"]
     next(solver.solutions((0.30, -0.10, 0.20), hand_pointing((0, 0, -1))))
     pads = [solver.data.geom(f"gripper0_right_finger{i}_pad_collision").xpos for i in (1, 2)]
@@ -90,7 +92,7 @@ def test_home_pose_is_clear(solvers):
 @pytest.mark.parametrize(("spot", "arm"), [(s.name, a) for s in L.SPOTS.values() for a in s.arms])
 def test_needed_spots_are_reachable(solvers, spot, arm):
     solver = solvers[arm]
-    found = reach_spot(solver, L.SPOTS[spot])
+    found = reach_spot(solver, L.SPOTS[spot].position)
     assert found, f"{arm} arm cannot reach {spot}"
     # Check the answer with a fresh calculation rather than trusting the solver's own numbers.
     solver.data.qpos[solver.qpos] = found[-1].joints
@@ -99,6 +101,5 @@ def test_needed_spots_are_reachable(solvers, spot, arm):
     target = np.array(L.SPOTS[spot].position) + (0, 0, 0.05)
     assert np.linalg.norm(hand - target) <= POSITION_TOLERANCE + 1e-6
     fingers = solver.data.site_xmat[solver.site].reshape(3, 3)[:, 2]
-    if L.SPOTS[spot].approach == "above":
-        assert np.arccos(np.clip(-fingers[2], -1, 1)) <= ANGLE_TOLERANCE + 1e-6
+    assert np.arccos(np.clip(-fingers[2], -1, 1)) <= ANGLE_TOLERANCE + 1e-6
     assert not solver.touching()

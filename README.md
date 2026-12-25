@@ -35,9 +35,13 @@ limit. Leave `ANTHROPIC_API_KEY` unset, or it bills that key instead of using th
 
 ## Choices, and why
 
-- **Arms bolted to the table.** Floor stands would have to sit outside the table's edge. Bolting the
-  arms on lets the table be wide enough for shelves while both arms still share the middle.
-- **Low shelf is reached from the front, everything else from above.** It is the tightest reach.
+- **Arms 1.3 m apart, bolted to the table.** One arm is enough to lift any of these objects, so the
+  arms only need to share a strip down the middle, for passing things across. Tested at 1.1 to 1.5 m:
+  at 1.4 m the shared strip is less than 20 cm wide.
+- **Tub and bin side by side, level with the arms.** Both arms can use both there. Nearer the back
+  edge, the far arm can't reach across.
+- **No shelves.** Reaching into a low shelf was by far the tightest move. Things are put away in a flat
+  row at the back instead, so every spot is reached from straight above.
 - **Objects never start within 30 cm of an arm's base.** An arm can't fold up enough to reach there.
 - **The textbook starts standing on its long edge.** Lying flat, the fingers couldn't get under it.
 - **Hollow objects are rings of small boxes in the physics.** MuJoCo fills in the hollow of a mesh,
@@ -47,9 +51,8 @@ limit. Leave `ANTHROPIC_API_KEY` unset, or it bills that key instead of using th
 
 ## Known limits
 
-- Reach is worked out from geometry: the hand gets within 1 mm in the maths, along a 12 cm straight
-  way in. Driving the simulated motors there accurately is step 2.
-- Reach is checked with an empty hand, an empty table and the other arm resting. Carrying a tall
-  object into the low shelf will be tighter.
+- Reach is worked out from geometry: the hand gets within 1 mm in the maths, down the last 12 cm.
+  Driving the simulated motors there accurately is step 2.
+- Reach is checked with an empty hand, an empty table and the other arm resting.
 - robosuite officially supports macOS and Linux. This runs on Windows 10 with an AMD GPU. One early
   run saved an all-black picture, never repeated and not explained. The scripts stop if it happens.

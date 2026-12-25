@@ -33,17 +33,9 @@ def hand_pointing(direction, turn: float = 0.0) -> np.ndarray:
     return np.column_stack([c * x + s * y, -s * x + c * y, z])
 
 
-def hand_choices(approach: str) -> list[np.ndarray]:
-    """Hand rotations worth trying, best first."""
-    if approach == "above":  # turning by half a turn is the same grip, so half a circle is enough
-        return [hand_pointing((0, 0, -1), t) for t in np.radians([0, 90, 45, 135, 22.5, 67.5, 112.5, 157.5])]
-    if approach == "front":  # reach in towards the back, dipping and swinging a little if that helps
-        return [
-            hand_pointing((-np.cos(dip) * np.cos(swing), np.cos(dip) * np.sin(swing), -np.sin(dip)))
-            for dip in np.radians([0, 15, 30])
-            for swing in np.radians([0, 20, -20, 40, -40])
-        ]
-    raise ValueError(f"unknown approach {approach!r}")
+def hands_down() -> list[np.ndarray]:
+    """Ways to turn a hand that points straight down. Half a circle covers every different grip."""
+    return [hand_pointing((0, 0, -1), t) for t in np.radians([0, 90, 45, 135, 22.5, 67.5, 112.5, 157.5])]
 
 
 @dataclass
@@ -96,10 +88,6 @@ class ArmSolver:
             for wrist in (0.0, np.pi / 2, -np.pi / 2):
                 shape = HOME + (aim - elbow, 0, elbow, 0, 0, 0, wrist)
                 shapes.append(shape)
-        for side in (1, -1):  # forearm rolled over, which suits reaching level into a shelf
-            shapes.insert(
-                0, np.array([aim - 0.64 * side, 0.61, 0.16 * side, -2.64, 2.04 * side, 1.61, np.pi / 4])
-            )
         return [np.clip(shape, self.low + JOINT_MARGIN, self.high - JOINT_MARGIN) for shape in shapes]
 
     def straight_line(self, start: Reach, begin, end, rotation, steps: int = 12) -> list[Reach] | None:
@@ -159,19 +147,17 @@ class ArmSolver:
 
 
 GRASP_HEIGHT = 0.05  # how far above a surface the fingers close
-BACK_OFF = 0.12  # the hand arrives here first, then moves straight in
+BACK_OFF = 0.12  # the hand arrives this far above first, then moves straight down
 
 
-def reach_spot(solver: ArmSolver, spot: L.Spot) -> list[Reach] | None:
-    """The comfiest way into a spot: poses from waiting just outside to being there, or None."""
-    at = np.array(spot.position) + (0, 0, GRASP_HEIGHT)
+def reach_spot(solver: ArmSolver, position) -> list[Reach] | None:
+    """The comfiest way straight down to a place: poses from waiting above to being there, or None."""
+    at = np.array(position) + (0, 0, GRASP_HEIGHT)
     best, best_room = None, 0.0
-    for rotation in hand_choices(spot.approach):
-        # Approach from above lifts straight up. From the front the hand backs out along its fingers.
-        away = np.array([0, 0, 1.0]) if spot.approach == "above" else -rotation[:, 2]
+    for rotation in hands_down():
         for there in solver.solutions(at, rotation):
-            # Work outwards from the spot, the tight end, then reverse it to get the way in.
-            path = solver.straight_line(there, at, at + BACK_OFF * away, rotation)
+            # Work upwards from the spot, the tight end, then reverse it to get the way in.
+            path = solver.straight_line(there, at, at + (0, 0, BACK_OFF), rotation)
             if path is None:
                 continue
             room = min(pose.margin for pose in path)
@@ -179,4 +165,5 @@ def reach_spot(solver: ArmSolver, spot: L.Spot) -> list[Reach] | None:
                 best, best_room = path[::-1], room
             if room >= COMFORTABLE:
                 return best
+    return best
     return best
