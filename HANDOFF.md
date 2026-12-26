@@ -26,7 +26,8 @@ Must be finished before **8 January 2027**, ideally much sooner. The demo runs o
 - The table itself is the work area; there is no separate mat.
 - No shelves and no raised ledge. Keeping pills away from a toddler is not a concern for now.
 - Arms 1.3 m apart. Tub and bin side by side at the back (moved there at the owner's request, 2026-12-25).
-  Only the left arm reaches the tub and only the right arm the bin; objects are passed across the middle.
+  The left arm serves the tub and the right arm the bin; objects are passed across the middle. The right arm
+  may use the nearest quarter of the tub when it can just reach it.
 - Reinforcement learning (RL) will be used on **one** hard object, probably the bowl, and compared with
   the rule-based grasp on the same 50 random starts. Everything else uses rules.
 
@@ -70,10 +71,8 @@ If time runs short, cut the growth to 25 objects first, then the mid-air handove
 
 ## Before step 4
 
-- **The tub fills up after one tall object.** Everything is lowered at its exact middle, so with the can
-  standing there the mug is refused ("can't get to dish_tub because of the can"). A few release points
-  inside the tub would fix it. "Clear up after dinner" will need this. The bin took two objects in both
-  pairs tried.
+- The tub holds the mug, pill bottle and can together, one to a quarter (`L.release_points`). The bin still
+  uses its middle only: it takes two things and then usually says there is no room left, which is true.
 - `claude auth status` says signed out (checked 2026-12-25). The owner has to run `claude auth login`,
   then `uv run python scripts/check_setup.py agent` should pass.
 - `Mover.put(thing, spot)` is the tool to give the agent. It returns a `Result` whose `reason` is a
@@ -130,12 +129,13 @@ processor. PyTorch and Stable-Baselines3 are **not installed yet**; add them whe
 
 ## Check that everything still works
 
-    uv run pytest                              # 86 tests, about two minutes
+    uv run pytest                              # 88 tests, about two minutes
     uv run python scripts/check_reach.py       # step 1, about a minute
     uv run python scripts/check_moves.py       # step 2, 30 s
     uv run python scripts/check_pick.py        # step 3, about a minute; add --tries 4 for a better answer
     uv run python scripts/check_pick.py --pass # objects passed across, 80 s
+    uv run python scripts/check_containers.py  # several things in the tub and bin, a minute
 
 To finish sooner, run the test files in separate terminals. If `uv` isn't found, use `.venv/Scripts/python.exe`.
-Each check script ends with `STEP n OK`. Results so far are under "Known limits" in the README.
+Each check script ends with `STEP n OK` or `CONTAINERS OK`. Results so far are under "Known limits" in the README.
 Lint with `uv run ruff check .` and `uv run ruff format .` before committing.

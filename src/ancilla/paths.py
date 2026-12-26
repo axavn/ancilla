@@ -20,6 +20,10 @@ Closing = tuple[float, ...] | None  # directions the fingers may close along; No
 class NoPath(Exception):
     """The arm can't get there. The message says why, in words the agent can use."""
 
+    def __init__(self, reason: str, blockers: list[str] | None = None):
+        super().__init__(reason)
+        self.blockers = blockers or []  # loose objects that are the only thing in the way
+
 
 class Planner:
     """Plans for one arm, and remembers the way down to each place it has already worked out."""
@@ -89,7 +93,8 @@ class Planner:
             raise NoPath(f"the {self.arm} arm can't reach {name}")
         if in_the_way:
             raise NoPath(
-                f"the {self.arm} arm can't get to {name} because of the {' and the '.join(in_the_way)}"
+                f"the {self.arm} arm can't get to {name} because of the {' and the '.join(in_the_way)}",
+                in_the_way,
             )
         raise NoPath(f"the {self.arm} arm has no clear way to {name}")
 

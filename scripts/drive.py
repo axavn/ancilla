@@ -97,7 +97,9 @@ def run(mover: Mover, move: Move, on_tick) -> Result:
         result = mover.arms.go_home(arm, on_tick)
     else:
         result = mover.arms.go_to(arm, place, on_tick)
-    detail = f"{result.error * 1000:.1f} mm off, {result.seconds:.1f} s" if result.ok else "not done"
+    detail = f"{result.seconds:.1f} s" if result.ok else "not done"
+    if result.ok and result.error == result.error:  # not NaN: anywhere in the tub or bin will do
+        detail = f"{result.error * 1000:.1f} mm off, {detail}"
     print(f"{f'{arm} arm: ' if arm else ''}{result.reason} ({detail})")
     return result
 

@@ -13,8 +13,8 @@ TABLE_HEIGHT = 0.8  # table top above the floor
 ARMS = ("left", "right")
 ARM_BASE = {"left": (0.05, -0.65), "right": (0.05, 0.65)}
 
-# Side by side at the back. Each is only in reach of the arm beside it, so an object that starts on the
-# wrong side is passed across the middle. For both arms to reach both, they would have to stand at about
+# Side by side at the back. Each belongs to the arm beside it, so an object that starts on the wrong side
+# is passed across the middle, unless the far arm can just reach the nearest quarter of the tub. For both arms to reach both, they would have to stand at about
 # x = -0.10, right where things are passed.
 TUB_CENTRE = (-0.30, -0.105)
 TUB_SIZE = (0.20, 0.20, 0.12)  # depth, width, height
@@ -63,6 +63,18 @@ SPOTS: dict[str, Spot] = {
 # it has to stay clear: the agent never gets to choose it.
 PASSING = ("middle", "table_centre")
 PLACES = SPOTS | {"middle": Spot("middle", (-0.05, 0.0, 0.0), ARMS, "for passing things between the arms")}
+
+
+def release_points(spot: str) -> list[tuple[float, float, float]]:
+    """Where the hand may go to put something on a spot: its middle, or for the tub the middle of each quarter.
+
+    Anything standing in the middle of the tub would leave no room beside it. Quarters hold four things.
+    """
+    x, y, z = PLACES[spot].position
+    if spot != "dish_tub":
+        return [(x, y, z)]
+    dx, dy = TUB_SIZE[0] / 4 - 0.004, TUB_SIZE[1] / 4 - 0.004  # the walls are 8 mm thick
+    return [(x + i * dx, y + j * dy, z) for i, j in ((-1, -1), (1, 1), (-1, 1), (1, -1))]
 
 
 def opening(spot: str) -> float:

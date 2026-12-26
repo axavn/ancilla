@@ -25,6 +25,7 @@ Install [uv](https://docs.astral.sh/uv/), then run `uv sync` in this folder.
     uv run python scripts/check_moves.py           # step 2: arrival error and stopping distance (30 s)
     uv run python scripts/check_pick.py            # step 3: 92 random pick and place tries (a minute)
     uv run python scripts/check_pick.py --pass    # step 3: objects that have to be passed across (80 s)
+    uv run python scripts/check_containers.py     # step 3: several things in the tub and the bin (a minute)
     uv run python scripts/check_setup.py agent     # asks Claude one question through your Claude plan
     uv run pytest
 
@@ -49,9 +50,12 @@ limit. Leave `ANTHROPIC_API_KEY` unset, or it bills that key instead of using th
 - **Arms 1.3 m apart, bolted to the table.** One arm is enough to lift any of these objects, so the
   arms only need to share a strip down the middle, for passing things across. Tested at 1.1 to 1.5 m:
   at 1.4 m the shared strip is less than 20 cm wide.
-- **Tub and bin side by side at the back,** which keeps the middle of the table clear. Only the arm beside
-  each one can reach it: with the hand pointing straight down and high enough to clear the rim, the far arm
+- **Tub and bin side by side at the back,** which keeps the middle of the table clear. Each belongs
+  to the arm beside it: with the hand pointing straight down and high enough to clear the rim, the far arm
   runs out of stretch 4 cm further back than x = -0.10, and they stand at -0.30.
+- **The tub is filled by quarters.** Something standing in its middle would leave no room beside it, so
+  each object goes into the emptiest quarter. The far arm can just reach the nearest one with some objects,
+  which saves passing them across.
 - **Things are passed across the middle.** If an object starts on the wrong side, one arm sets it down in a
   spot kept clear for this, steps back, and the other picks it up. `Mover.put(thing, spot)` works out who
   does what, so the agent only ever chooses an object and a spot.
@@ -95,8 +99,10 @@ limit. Leave `ANTHROPIC_API_KEY` unset, or it bills that key instead of using th
   34 were refused before anything moved, because another object stood on the spot or right beside it.
   Nothing was dropped or bumped, and the arm's own verdict was never wrong. The worst landing was 5.0 mm
   from the spot, because objects creep in the fingers while carried.
-- Those tries move one object each, so they say little about a table that is already partly tidied. The tub
-  is known to refuse the mug once the can stands in its middle.
+  After the tub was split into quarters, a shorter repeat of 168 tries gave the same picture: 153 of 153.
+- Those tries move one object each. Filling a container was tested apart, with `check_containers.py --tries 3`.
+  The tub took the mug, pill bottle and can 18 of 18 times, all still standing. The bin took all three only
+  3 of 18 times, and otherwise truthfully said there was no room left for the third.
 - The arms get object positions straight from the simulator. There is no camera or vision.
 - Objects must be standing. One that has fallen over is reported, not picked up.
 - A failed move is explained but not retried. Retrying comes in steps 4 and 5.

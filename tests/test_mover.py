@@ -127,7 +127,7 @@ def test_holds_for_five_seconds_without_slipping(thing):
 
 @pytest.mark.parametrize(
     ("thing", "start", "spot"),
-    [("mug", (0.30, 0.35, 0.0), "dish_tub"), ("can", (0.30, -0.35, 0.0), "trash_bin")],
+    [("mug", (0.30, 0.35, 0.0), "back_left"), ("can", (0.30, -0.35, 0.0), "trash_bin")],
 )
 def test_arms_pass_things_across_when_neither_can_do_it_alone(thing, start, spot):
     mover, hands = new_mover((thing,), can=None), []
@@ -139,7 +139,28 @@ def test_arms_pass_things_across_when_neither_can_do_it_alone(thing, start, spot
     result = mover.put(thing, spot, look)
     assert result.ok, result.reason
     assert len(hands) == 2
-    assert L.is_inside(spot, mover.env.object_pose(thing)[0])
+    assert mover._check(thing, spot).ok
+
+
+def test_tub_holds_several_things():
+    mover = new_mover(("can", "mug", "pill_bottle"), can=(0.30, -0.35, 0.0))
+    mover.env.place("mug", (0.15, -0.15, 0.0), 2.0)
+    mover.env.place("pill_bottle", (0.38, -0.15, 0.0))
+    for thing in ("can", "mug", "pill_bottle"):  # the can first: standing in the middle, it blocked the rest
+        result = mover.put(thing, "dish_tub")
+        assert result.ok, result.reason
+    for thing in ("can", "mug", "pill_bottle"):
+        position, lean = mover.env.object_pose(thing)
+        assert L.is_inside("dish_tub", position)
+        assert lean < 5
+
+
+def test_says_when_the_tub_is_full():
+    mover = new_mover(("can", "mug"), can=(*L.TUB_CENTRE, 0.01))  # in the very middle, so no quarter is free
+    mover.env.place("mug", START)
+    result = mover.put("mug", "dish_tub")
+    assert result.reason == "there is no room left in the dish_tub for the mug"
+    assert np.linalg.norm(mover.env.object_pose("mug")[0] - START) < 0.002
 
 
 def test_one_arm_does_it_alone_if_it_can(mover):

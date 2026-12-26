@@ -24,13 +24,15 @@ CARRY_GAP = 0.24  # while crossing, the bottom of a carried object is this high,
 SETTLE_TIME = 2.0
 
 OnTick = Callable[[], None] | None
+Point = tuple[float, float, float]
 
 
 class Mover:
     def __init__(self, env: TableScene):
         self.env, self.arms = env, Arms(env)
         self.holding: dict[str, str | None] = dict.fromkeys(L.ARMS)
-        self._closing: Closing = None  # the grip chosen for the object about to be picked up
+        self._closing: Closing = None  # the grip chosen for the object about to be picked up...
+        self._goal: Point = (0.0, 0.0, 0.0)  # ...and where exactly it will be let go
 
     def move(self, arm: str, thing: str, spot: str, on_tick: OnTick = None) -> Result:
         """Pick an object up, put it on a spot, and check that it is there."""
@@ -145,12 +147,7 @@ class Mover:
         if self.holding[arm]:
             solver.see(self.arms.data)
             try:
-                planner.way_down(
-                    L.PLACES[spot].position,
-                    spot,
-                    self._release_height(thing, spot),
-                    self._travel_height(thing),
-                )
+                self._goal = self._find_room(arm, thing, spot)
             except NoPath as no_way:
                 return Result(False, f"{no_way}; the {arm} hand is still holding the {thing}")
             return None
@@ -174,18 +171,40 @@ class Mover:
 
     def _no_way_in(self, arm: str, thing: str, spot: str, across: float | None) -> str | None:
         """Why an empty hand couldn't put the object on the spot if it held it like this, or None if it could."""
-        solver, planner = self.arms.arms[arm].solver, self.arms.arms[arm].planner
+        solver = self.arms.arms[arm].solver
         solver.see(self.arms.data, target=thing)
         solver.imagine_carrying(thing, OBJECTS[thing].grasp.height, across or 0.0)
         try:
-            planner.way_down(
-                L.PLACES[spot].position, spot, self._release_height(thing, spot), self._travel_height(thing)
-            )
+            self._goal = self._find_room(arm, thing, spot)
         except NoPath as no_way:
             return str(no_way)
         finally:
             solver.let_go()
         return None
+
+    def _find_room(self, arm: str, thing: str, spot: str) -> Point:
+        """Where exactly to let go, for a hand that holds the object or is imagined to. Emptiest place first."""
+        inside = [
+            position
+            for position in (self.env.object_pose(o)[0] for o in self.env.object_names if o != thing)
+            if L.PLACES[spot].is_container and L.is_inside(spot, position)
+        ]
+
+        def crowding(point: Point) -> float:
+            return -min((np.hypot(*(position - point)[:2]) for position in inside), default=0.0)
+
+        problem = None
+        for point in sorted(L.release_points(spot), key=crowding):
+            try:
+                self.arms.arms[arm].planner.way_down(
+                    point, spot, self._release_height(thing, spot), self._travel_height(thing)
+                )
+                return point
+            except NoPath as no_way:
+                problem = problem or no_way
+        if inside and problem.blockers:
+            raise NoPath(f"there is no room left in the {spot} for the {thing}", problem.blockers)
+        raise problem
 
     def _already_on(self, spot: str, thing: str) -> list[str]:
         """Objects standing right where this one should go. The tub and the bin have room for several.
@@ -274,7 +293,7 @@ class Mover:
         carried = self.arms.follow(
             arm,
             spot,
-            lambda planner, q: planner.to_place(q, L.PLACES[spot].position, spot, height, travel),
+            lambda planner, q: planner.to_place(q, self._goal, spot, height, travel),
             on_tick,
             watch=dropped,
         )
@@ -319,7 +338,7 @@ class Mover:
         error = float(np.linalg.norm((position - goal)[:2]))
         if L.PLACES[spot].is_container:
             if L.is_inside(spot, position):
-                return Result(True, f"the {thing} is {self._at(spot)}", error)
+                return Result(True, f"the {thing} is {self._at(spot)}")  # anywhere inside will do
             return Result(False, f"the {thing} missed the {spot}", error)
         if position[2] < -0.05:
             return Result(False, f"the {thing} fell off the table", error)
