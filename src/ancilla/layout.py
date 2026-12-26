@@ -13,11 +13,12 @@ TABLE_HEIGHT = 0.8  # table top above the floor
 ARMS = ("left", "right")
 ARM_BASE = {"left": (0.05, -0.65), "right": (0.05, 0.65)}
 
-# Side by side, and level with the arms rather than at the back edge: any further back and the far arm
-# can't reach across to the other one.
-TUB_CENTRE = (-0.10, -0.105)
+# Side by side at the back. Each is only in reach of the arm beside it, so an object that starts on the
+# wrong side is passed across the middle. For both arms to reach both, they would have to stand at about
+# x = -0.10, right where things are passed.
+TUB_CENTRE = (-0.30, -0.105)
 TUB_SIZE = (0.20, 0.20, 0.12)  # depth, width, height
-BIN_CENTRE = (-0.10, 0.10)
+BIN_CENTRE = (-0.30, 0.10)
 BIN_RADIUS, BIN_HEIGHT = 0.085, 0.20
 CONTAINERS_FRONT = TUB_CENTRE[0] + TUB_SIZE[0] / 2  # nothing may start behind this line
 
@@ -48,14 +49,25 @@ SPOTS: dict[str, Spot] = {
         Spot("left_side", (0.36, -0.46, 0.0), ("left",), "close by on the left, out of the way"),
         Spot("right_side", (0.36, 0.46, 0.0), ("right",), "close by on the right, out of the way"),
         # The back row: things put away.
-        Spot("back_left_corner", (-0.32, -0.48, 0.0), ("left",), "put away at the back, far left"),
-        Spot("back_left", (-0.32, -0.26, 0.0), ("left",), "put away at the back, on the left"),
-        Spot("back_right", (-0.32, 0.26, 0.0), ("right",), "put away at the back, on the right"),
-        Spot("back_right_corner", (-0.32, 0.48, 0.0), ("right",), "put away at the back, far right"),
-        Spot("dish_tub", (*TUB_CENTRE, TUB_SIZE[2]), ARMS, "tub for dirty dishes"),
-        Spot("trash_bin", (*BIN_CENTRE, BIN_HEIGHT), ARMS, "bin for rubbish"),
+        Spot("back_left_corner", (-0.32, -0.60, 0.0), ("left",), "put away at the back, far left"),
+        Spot("back_left", (-0.32, -0.35, 0.0), ("left",), "put away at the back, on the left"),
+        Spot("back_right", (-0.32, 0.35, 0.0), ("right",), "put away at the back, on the right"),
+        Spot("back_right_corner", (-0.32, 0.60, 0.0), ("right",), "put away at the back, far right"),
+        Spot("dish_tub", (*TUB_CENTRE, TUB_SIZE[2]), ("left",), "tub, only for dirty dishes"),
+        Spot("trash_bin", (*BIN_CENTRE, BIN_HEIGHT), ("right",), "bin, only for things being thrown away"),
     )
 }
+
+
+# Where one arm sets something down for the other to pick up, best first. "middle" is not in SPOTS because
+# it has to stay clear: the agent never gets to choose it.
+PASSING = ("middle", "table_centre")
+PLACES = SPOTS | {"middle": Spot("middle", (-0.05, 0.0, 0.0), ARMS, "for passing things between the arms")}
+
+
+def opening(spot: str) -> float:
+    """Radius of the biggest circle that fits through the top of the tub or the bin."""
+    return BIN_RADIUS if spot == "trash_bin" else min(TUB_SIZE[:2]) / 2
 
 
 def is_inside(spot: str, position) -> bool:

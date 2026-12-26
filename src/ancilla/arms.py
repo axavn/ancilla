@@ -131,6 +131,12 @@ class Arms:
     def stopped(self) -> bool:
         return self._stop.is_set()
 
+    def _obey_stop(self) -> None:
+        stops = self._stops  # read once: another thread may add to it at any moment
+        if stops != self._stops_handled:
+            self._stops_handled = stops
+            self._freeze()
+
     def _freeze(self) -> None:
         for arm in self.arms.values():
             self._freeze_arm(arm)
@@ -171,6 +177,7 @@ class Arms:
         arm, began, stops = self.arms[name], self.data.time, self._stops
         if self.stopped:
             return Result(False, "stopped: the arms are frozen until someone resumes them")
+        self._obey_stop()  # finish off an older stop now, or the first tick would cancel this new move
         arm.solver.see(self.data, target)
         try:
             legs = plan(arm.planner, self.data.qpos[arm.qpos].copy())
@@ -249,9 +256,7 @@ class Arms:
     def tick(self) -> None:
         """Let 20 ms pass."""
         for _ in range(STEPS_PER_TICK):
-            if self._stops != self._stops_handled:  # checked before every single physics step
-                self._stops_handled = self._stops
-                self._freeze()
+            self._obey_stop()  # checked before every single physics step
             mujoco.mj_step1(self.model, self.data)
             mujoco.mj_fullM(self.model, self._mass, self.data.qM)
             for arm in self.arms.values():

@@ -12,7 +12,7 @@ import numpy as np
 from . import layout as L
 from .arms import Arms, Result
 from .objects import OBJECTS
-from .paths import TRAVEL_HEIGHT, NoPath
+from .paths import TRAVEL_HEIGHT, Closing, NoPath
 from .scene import HOME, TableScene
 
 ON_SPOT = 0.02  # an object counts as placed if its middle is within 2 cm of the spot...
@@ -30,18 +30,67 @@ class Mover:
     def __init__(self, env: TableScene):
         self.env, self.arms = env, Arms(env)
         self.holding: dict[str, str | None] = dict.fromkeys(L.ARMS)
+        self._closing: Closing = None  # the grip chosen for the object about to be picked up
 
     def move(self, arm: str, thing: str, spot: str, on_tick: OnTick = None) -> Result:
         """Pick an object up, put it on a spot, and check that it is there."""
         began = self.arms.data.time
         result = (
-            self._refusal(arm, thing, spot)
-            or self._make_room(arm, on_tick)
-            or self._out_of_reach(arm, thing, spot)
+            self._refused(arm, thing, spot, on_tick)
             or self._pick(arm, thing, on_tick)
             or self._place(arm, thing, spot, on_tick)
         )
         return Result(result.ok, result.reason, result.error, self.arms.data.time - began)
+
+    def put(self, thing: str, spot: str, on_tick: OnTick = None) -> Result:
+        """Get an object to a spot with whichever arm can do it. This is the command for the agent.
+
+        The nearer arm is tried first. If neither can do it alone, one sets the object down in the middle
+        and the other takes it from there.
+        """
+        began = self.arms.data.time
+        result = self._put(thing, spot, on_tick)
+        return Result(result.ok, result.reason, result.error, self.arms.data.time - began)
+
+    def _put(self, thing: str, spot: str, on_tick: OnTick) -> Result:
+        if thing not in self.env.object_names or spot not in L.SPOTS:
+            return self._refusal(L.ARMS[0], thing, spot) or Result(False, f"there is no spot called {spot}")
+        self._notice_losses()
+        y = self.env.object_pose(thing)[0][1]
+        arms = sorted(L.ARMS, key=lambda arm: abs(L.ARM_BASE[arm][1] - y))
+        arms = [arm for arm in arms if self.holding[arm] == thing] or arms
+        problem = None
+        for arm in arms:
+            refused = self._refused(arm, thing, spot, on_tick)
+            if refused is None:
+                return self.move(arm, thing, spot, on_tick)
+            if refused.ok or self.arms.stopped:
+                return refused
+            problem = problem or refused
+        for giver in arms:
+            taker = next(arm for arm in L.ARMS if arm != giver)
+            if self.holding[taker]:
+                continue
+            no_way_in = [self._no_way_in(taker, thing, spot, c) for c in OBJECTS[thing].grasp.choices]
+            if all(no_way_in):
+                if (
+                    taker in L.SPOTS[spot].arms
+                ):  # the arm meant for this spot knows best what is wrong with it
+                    problem = Result(False, no_way_in[-1])
+                continue
+            for middle in L.PASSING:
+                if self._refused(giver, thing, middle, on_tick) is None:
+                    passed = self.move(giver, thing, middle, on_tick)
+                    return self.move(taker, thing, spot, on_tick) if passed.ok else passed
+            problem = Result(False, f"{problem.reason}, and there is no free place to pass it across")
+        return problem
+
+    def _refused(self, arm: str, thing: str, spot: str, on_tick: OnTick) -> Result | None:
+        return (
+            self._refusal(arm, thing, spot)
+            or self._make_room(arm, on_tick)
+            or self._choose_grip(arm, thing, spot)
+        )
 
     # --- before starting ------------------------------------------------------------------------
 
@@ -49,12 +98,14 @@ class Mover:
         """Everything that is wrong with the request itself, found before anything moves."""
         if arm not in L.ARMS:
             return Result(False, f"there is no {arm} arm")
-        if spot not in L.SPOTS:
+        if spot not in L.PLACES:
             return Result(False, f"there is no spot called {spot}")
         if thing not in self.env.object_names:
             return Result(False, f"there is no {thing} on the table")
         if OBJECTS[thing].grasp is None:
             return Result(False, f"I don't know how to pick up the {thing} yet")
+        if L.PLACES[spot].is_container and OBJECTS[thing].radius > L.opening(spot):
+            return Result(False, f"the {thing} is too big for the {spot}")
         if self.arms.stopped:
             return Result(False, "stopped: the arms are frozen until someone resumes them")
         self._notice_losses()
@@ -83,27 +134,70 @@ class Mover:
                     return Result(False, f"the {other} arm couldn't move out of the way: {back.reason}")
         return None
 
-    def _out_of_reach(self, arm: str, thing: str, spot: str) -> Result | None:
-        """Make sure the arm can get to the spot before it picks anything up."""
+    def _choose_grip(self, arm: str, thing: str, spot: str) -> Result | None:
+        """Find a grip that works at both ends, before anything moves.
+
+        How an object is gripped decides how it can be put down, so each grip is tried out in the planner:
+        can the hand get to the object that way, and, holding it like that, could it get to the spot?
+        """
+        solver, planner = self.arms.arms[arm].solver, self.arms.arms[arm].planner
+        grasp, turn = OBJECTS[thing].grasp, self.env.object_turn(thing)
         if self.holding[arm]:
+            solver.see(self.arms.data)
+            try:
+                planner.way_down(
+                    L.PLACES[spot].position,
+                    spot,
+                    self._release_height(thing, spot),
+                    self._travel_height(thing),
+                )
+            except NoPath as no_way:
+                return Result(False, f"{no_way}; the {arm} hand is still holding the {thing}")
             return None
+        problem = None
+        for across in grasp.choices:
+            closing = None if across is None else (float(across + turn),)
+            solver.see(self.arms.data, target=thing)
+            try:
+                planner.way_down(
+                    self.env.object_pose(thing)[0], f"the {thing}", grasp.height, closing=closing
+                )
+            except NoPath as no_way:
+                problem = problem or str(no_way)
+                continue
+            no_way_in = self._no_way_in(arm, thing, spot, across)
+            if no_way_in is None:
+                self._closing = closing
+                return None
+            problem = no_way_in  # more use to know than which grips were impossible
+        return Result(False, problem)
+
+    def _no_way_in(self, arm: str, thing: str, spot: str, across: float | None) -> str | None:
+        """Why an empty hand couldn't put the object on the spot if it held it like this, or None if it could."""
         solver, planner = self.arms.arms[arm].solver, self.arms.arms[arm].planner
         solver.see(self.arms.data, target=thing)
-        solver.ignored |= solver.target  # it won't be in its old place by then
+        solver.imagine_carrying(thing, OBJECTS[thing].grasp.height, across or 0.0)
         try:
-            planner.way_down(L.SPOTS[spot].position, spot, self._release_height(thing, spot))
-        except NoPath as problem:
-            return Result(False, str(problem))
+            planner.way_down(
+                L.PLACES[spot].position, spot, self._release_height(thing, spot), self._travel_height(thing)
+            )
+        except NoPath as no_way:
+            return str(no_way)
+        finally:
+            solver.let_go()
         return None
 
     def _already_on(self, spot: str, thing: str) -> list[str]:
-        """Objects standing where this one should go. The tub and the bin have room for several."""
-        if L.SPOTS[spot].is_container:
+        """Objects standing right where this one should go. The tub and the bin have room for several.
+
+        Near misses are left to _choose_grip, which knows the exact shapes and which way round they'd be.
+        """
+        if L.PLACES[spot].is_container:
             return []
         solver = self.arms.arms[L.ARMS[0]].solver
         solver.see(self.arms.data)
         solver.at(self.arms.data.qpos[solver.qpos])
-        radius, goal = OBJECTS[thing].radius, L.SPOTS[spot].position
+        radius, goal = OBJECTS[thing].core, L.PLACES[spot].position
         return [o for o in self.env.object_names if o != thing and solver.is_near(o, goal, radius)]
 
     # --- picking up -----------------------------------------------------------------------------
@@ -125,7 +219,9 @@ class Mover:
         reached = self.arms.follow(
             arm,
             f"the {thing}",
-            lambda planner, q: planner.to_place(q, where, f"the {thing}", OBJECTS[thing].grasp),
+            lambda planner, q: planner.to_place(
+                q, where, f"the {thing}", OBJECTS[thing].grasp.height, closing=self._closing
+            ),
             on_tick,
             target=thing,
             watch=knocked,
@@ -161,18 +257,24 @@ class Mover:
 
     def _release_height(self, thing: str, spot: str) -> float:
         """How far above the spot the hand is when it lets go."""
-        return OBJECTS[thing].grasp + (-INTO_CONTAINER if L.SPOTS[spot].is_container else SET_DOWN_GAP)
+        return OBJECTS[thing].grasp.height + (
+            -INTO_CONTAINER if L.PLACES[spot].is_container else SET_DOWN_GAP
+        )
+
+    def _travel_height(self, thing: str) -> float:
+        """How high the hand crosses the table while carrying the object."""
+        return max(TRAVEL_HEIGHT, CARRY_GAP + OBJECTS[thing].grasp.height)
 
     def _place(self, arm: str, thing: str, spot: str, on_tick: OnTick) -> Result:
         def dropped() -> str | None:
             return None if self._in_hand(arm, thing) else f"the {thing} slipped out of the {arm} hand"
 
         height = self._release_height(thing, spot)
-        travel = max(TRAVEL_HEIGHT, CARRY_GAP + OBJECTS[thing].grasp)
+        travel = self._travel_height(thing)
         carried = self.arms.follow(
             arm,
             spot,
-            lambda planner, q: planner.to_place(q, L.SPOTS[spot].position, spot, height, travel),
+            lambda planner, q: planner.to_place(q, L.PLACES[spot].position, spot, height, travel),
             on_tick,
             watch=dropped,
         )
@@ -208,14 +310,14 @@ class Mover:
         return False
 
     def _at(self, spot: str) -> str:
-        return f"in the {spot}" if L.SPOTS[spot].is_container else f"on {spot}"
+        return f"in the {spot}" if L.PLACES[spot].is_container else f"on {spot}"
 
     def _check(self, thing: str, spot: str) -> Result:
         """Look at where the object really is and compare that with where it should be."""
         position, lean = self.env.object_pose(thing)
-        goal = np.array(L.SPOTS[spot].position)
+        goal = np.array(L.PLACES[spot].position)
         error = float(np.linalg.norm((position - goal)[:2]))
-        if L.SPOTS[spot].is_container:
+        if L.PLACES[spot].is_container:
             if L.is_inside(spot, position):
                 return Result(True, f"the {thing} is {self._at(spot)}", error)
             return Result(False, f"the {thing} missed the {spot}", error)

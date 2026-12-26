@@ -38,6 +38,28 @@ def test_objects_stand_still(env):
             assert np.linalg.norm(position - before[name]) < 0.004, f"{name} moved"
 
 
+def test_too_far_only_rules_out_the_impossible(solvers):
+    solver, down = solvers["left"], hand_pointing((0, 0, -1))
+    x, y = L.ARM_BASE["left"]
+    solver.ignored[:] = True
+    for height in (0.05, 0.25, 0.40):
+        answers = []
+        for distance in np.arange(0.66, 0.90, 0.02):
+            place = (x, y + distance, height)
+            answers.append(solver.too_far(place))
+            if answers[-1]:
+                assert next(solver.solutions(place, down), None) is None
+        assert True in answers
+        assert False in answers
+
+
+def test_placing_an_object_updates_its_pose_at_once(env):
+    env.reset()
+    env.place("textbook", (0.3, -0.2, 0.0), 0.7)
+    assert np.allclose(env.object_pose("textbook")[0], (0.3, -0.2, 0.0))
+    assert np.isclose(env.object_turn("textbook"), 0.7)
+
+
 def test_hollow_things_are_hollow(env):
     """A small ball dropped into each container must end up inside it, not sitting on an invisible lid."""
     model, _ = env.mj

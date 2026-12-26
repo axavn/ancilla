@@ -157,6 +157,7 @@ class TableScene(TwoArmEnv):
         pose = [x, y, z + L.TABLE_HEIGHT, np.cos(turn / 2), 0, 0, np.sin(turn / 2)]
         self.sim.data.set_joint_qpos(f"{name}_joint", np.array(pose))
         self.sim.data.set_joint_qvel(f"{name}_joint", np.zeros(6))
+        mujoco.mj_kinematics(*self.mj)  # or object_pose would report the old place until the next step
 
     def object_pose(self, name: str) -> tuple[np.ndarray, float]:
         """An object's position from the table centre, and how far it leans from upright in degrees."""
@@ -164,6 +165,11 @@ class TableScene(TwoArmEnv):
         up = self.sim.data.body_xmat[body].reshape(3, 3)[2, 2]
         position = self.sim.data.body_xpos[body] - (0, 0, L.TABLE_HEIGHT)
         return position, float(np.degrees(np.arccos(np.clip(up, -1, 1))))
+
+    def object_turn(self, name: str) -> float:
+        """Which way an object's own x axis points, in radians anticlockwise seen from above."""
+        rotation = self.sim.data.body_xmat[self.sim.model.body_name2id(name)].reshape(3, 3)
+        return float(np.arctan2(rotation[1, 0], rotation[0, 0]))
 
     def picture(self, camera: str = "user", width: int = 1280, height: int = 800) -> np.ndarray:
         return self.sim.render(width=width, height=height, camera_name=camera)[::-1]

@@ -3,9 +3,9 @@
 Two simulated Panda arms organize a table from plain-English instructions. A language model picks
 which object goes to which named spot. Ordinary code moves the arms.
 
-**Status:** steps 1 to 3 of 8 are done. One arm at a time picks up the can, puts it on any spot it can
-reach, and checks for itself that it worked. The other four objects can't be picked up yet, and there is
-no agent yet.
+**Status:** steps 1 to 3 of 8 are done. The arms take turns to pick up the can, mug,
+textbook or pill bottle and put it on any spot, passing it across if they have to, and check that it worked. The bowl can't be picked up
+yet, and there is no agent yet.
 
 The plan, decisions and next steps are in [HANDOFF.md](HANDOFF.md).
 
@@ -20,10 +20,11 @@ Install [uv](https://docs.astral.sh/uv/), then run `uv sync` in this folder.
     uv run python scripts/view_scene.py --save     # pictures into outputs/
     uv run python scripts/draw_layout.py           # picture with every spot labelled
     uv run python scripts/check_reach.py           # step 1: what each arm can reach (about a minute)
-    uv run python scripts/drive.py                 # live: type "can trash_bin", press space to stop
-    uv run python scripts/drive.py --crowded       # the same with all five objects on the table
+    uv run python scripts/drive.py                 # live: type "mug dish_tub", press space to stop
+    uv run python scripts/drive.py --save          # a video of four objects being moved, into outputs/
     uv run python scripts/check_moves.py           # step 2: arrival error and stopping distance (30 s)
-    uv run python scripts/check_pick.py            # step 3: 112 random pick and place tries (75 s)
+    uv run python scripts/check_pick.py            # step 3: 92 random pick and place tries (a minute)
+    uv run python scripts/check_pick.py --pass    # step 3: objects that have to be passed across (80 s)
     uv run python scripts/check_setup.py agent     # asks Claude one question through your Claude plan
     uv run pytest
 
@@ -48,8 +49,12 @@ limit. Leave `ANTHROPIC_API_KEY` unset, or it bills that key instead of using th
 - **Arms 1.3 m apart, bolted to the table.** One arm is enough to lift any of these objects, so the
   arms only need to share a strip down the middle, for passing things across. Tested at 1.1 to 1.5 m:
   at 1.4 m the shared strip is less than 20 cm wide.
-- **Tub and bin side by side, level with the arms.** Both arms can use both there. Nearer the back
-  edge, the far arm can't reach across.
+- **Tub and bin side by side at the back,** which keeps the middle of the table clear. Only the arm beside
+  each one can reach it: with the hand pointing straight down and high enough to clear the rim, the far arm
+  runs out of stretch 4 cm further back than x = -0.10, and they stand at -0.30.
+- **Things are passed across the middle.** If an object starts on the wrong side, one arm sets it down in a
+  spot kept clear for this, steps back, and the other picks it up. `Mover.put(thing, spot)` works out who
+  does what, so the agent only ever chooses an object and a spot.
 - **No shelves.** Reaching into a low shelf was by far the tightest move. Things are put away in a flat
   row at the back instead, so every spot is reached from straight above.
 - **Objects never start within 30 cm of an arm's base.** An arm can't fold up enough to reach there.
@@ -59,8 +64,12 @@ limit. Leave `ANTHROPIC_API_KEY` unset, or it bills that key instead of using th
 - **"Half full" is a fact about the mug, not simulated liquid.** The coffee is only for looks.
 - **Lift, cross, come down.** The hand crosses the table about 30 cm up; the tallest object is 17 cm.
   Before the arm sets off, the crossing is checked for bumps every 2 degrees, with 2 cm to spare.
-- **The can is held near its top.** The palm is only 3 cm above the fingertips, so a lower grip would hit
-  the can. Held above its middle, it also hangs steadily.
+- **Everything is held near its top.** The palm is only 2.6 cm above the grip point, so a lower grip would
+  hit the object. Held above its middle, it also hangs steadily.
+- **Each object says which way it can be gripped,** and that turns with the object. The can and the pill
+  bottle work from any side. The mug is gripped away from its handle, and the textbook across its thickness.
+- **A grip has to work at both ends.** How an object is held decides how it can be put down, so before
+  moving, the planner pretends the object is already in the hand and looks for a way down to the spot.
 - **Success is judged by looking, not by assuming.** After each stage the code checks the simulated world:
   did both fingers catch the object, is it still in the hand, is it standing within 2 cm of the spot?
 - **Nothing is picked up until the spot is known to be free and reachable.**
@@ -76,16 +85,20 @@ limit. Leave `ANTHROPIC_API_KEY` unset, or it bills that key instead of using th
 
 ## Known limits
 
-- Step 2 was measured with empty hands, an empty table and one arm moving at a time: 84 of 84 moves
+- Step 2 was measured with empty hands, an empty table and one arm moving at a time: 72 of 72 moves
   arrived, at worst 0.14 mm off. The motors know the simulated arm's exact weight, which a real arm never
   would, so a real one would be less accurate.
-- Stop is not literally instant. In 69 random stops the hand needed at most 0.40 s and 3.0 cm to come
+- Stop is not literally instant. In 88 random stops the hand needed at most 0.42 s and 2.3 cm to come
   to rest (typically 0.22 s and 0.4 cm).
-- Step 3 was measured from random starts. With only the can on the table, 56 of 56 tries worked. With the
-  other objects around, 49 of 56 did, and the other 7 were refused because the spot was taken. The can
-  landed 5 mm from its spot at worst, because it creeps sideways in the fingers while being carried.
+- Step 3 was measured from 428 random starts: 276 with one arm (`--tries 3`) and 152 where the object had to
+  be passed across (`--pass --tries 2`). Whenever the spot was free the move worked: 394 of 394. The other
+  34 were refused before anything moved, because another object stood on the spot or right beside it.
+  Nothing was dropped or bumped, and the arm's own verdict was never wrong. The worst landing was 5.0 mm
+  from the spot, because objects creep in the fingers while carried.
+- Those tries move one object each, so they say little about a table that is already partly tidied. The tub
+  is known to refuse the mug once the can stands in its middle.
 - The arms get object positions straight from the simulator. There is no camera or vision.
-- The can must be standing. One that has fallen over is reported, not picked up.
+- Objects must be standing. One that has fallen over is reported, not picked up.
 - A failed move is explained but not retried. Retrying comes in steps 4 and 5.
 - robosuite officially supports macOS and Linux. This runs on Windows 10 with an AMD GPU. One early
   run saved an all-black picture, never repeated and not explained. The scripts stop if it happens.

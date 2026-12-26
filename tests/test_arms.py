@@ -73,7 +73,7 @@ def test_air_drag_is_off(arms):
 
 
 def test_stop_freezes_until_resumed(arms):
-    result = arms.go_to("left", "trash_bin", stop_after(arms, 1.5))
+    result = arms.go_to("left", "dish_tub", stop_after(arms, 1.5))
     assert not result.ok
     assert "stopped" in result.reason
     where = arms.hand("left").copy()
@@ -84,16 +84,23 @@ def test_stop_freezes_until_resumed(arms):
     assert not refused.ok
     assert "frozen" in refused.reason
     arms.resume()
-    assert arms.go_to("left", "trash_bin").ok
+    assert arms.go_to("left", "dish_tub").ok
 
 
 def test_quick_resume_does_not_revive_a_stopped_move(arms):
-    result = arms.go_to("left", "trash_bin", stop_after(arms, 1.5, then=arms.resume))
+    result = arms.go_to("left", "dish_tub", stop_after(arms, 1.5, then=arms.resume))
     assert not result.ok
     assert "stopped" in result.reason
     for _ in range(50):
         arms.tick()
     assert np.linalg.norm(arms.hand_velocity("left")) < 0.001
+
+
+def test_new_move_right_after_resuming_is_not_lost(arms):
+    assert not arms.go_to("left", "dish_tub", stop_after(arms, 1.0)).ok
+    arms.resume()
+    result = arms.go_to("left", "table_left")
+    assert result.ok, result.reason
 
 
 def test_stop_while_still_planning(arms):
@@ -108,7 +115,7 @@ def test_stop_while_still_planning(arms):
 
     planner.to_place = stopped_in_the_middle
     before = arms.hand("left").copy()
-    result = arms.go_to("left", "trash_bin")
+    result = arms.go_to("left", "dish_tub")
     assert not result.ok
     assert np.linalg.norm(arms.hand("left") - before) < 0.001
 
@@ -117,7 +124,7 @@ def test_stop_from_another_thread(arms):
     timer = threading.Timer(0.05, arms.stop)
     timer.start()
     results = []
-    for spot in ("trash_bin", "back_left_corner", "table_centre", "dish_tub", "table_left"):
+    for spot in ("back_left", "back_left_corner", "table_centre", "dish_tub", "table_left"):
         results.append(arms.go_to("left", spot))
         if not results[-1].ok:
             break

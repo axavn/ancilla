@@ -89,21 +89,40 @@ def _can(s: Shapes) -> None:
 
 
 @dataclass(frozen=True)
+class Grasp:
+    """How a hand pointing straight down takes hold of an object that is standing up."""
+
+    height: float  # how far above the object's base the fingers close
+    # The directions the fingers may close along, in degrees from the object's own x axis. They turn with
+    # the object. None means any direction will do, which is only true of round things.
+    across: tuple[float, ...] | None = None
+
+    @property
+    def choices(self) -> tuple[float | None, ...]:
+        """The directions to try, in radians, or a single None if any will do."""
+        return (None,) if self.across is None else tuple(np.radians(self.across))
+
+
+@dataclass(frozen=True)
 class ObjectType:
     build: Callable[[Shapes], None]
-    radius: float  # room it needs on the table, for placing things without overlap
+    radius: float  # the circle it fits inside however it is turned, for placing things without overlap
+    core: float  # the circle it always covers however it is turned: nothing else can stand there
     height: float
-    grasp: float | None = None  # how far above its base the fingers close; None means not learnt yet
+    grasp: Grasp | None = None  # None means not learnt yet
 
 
-# The can is held near its top: any lower and it would hit the palm, which is only 3 cm above the
-# fingertips. Held above its middle, it also hangs steadily rather than swinging over.
+# Everything is held near its top: any lower and it would hit the palm, which is only 2.6 cm above the grip
+# point. Held above its middle, an object also hangs steadily rather than swinging over.
+#   mug: the handle points along x, so the fingers close across y, or up to 30 degrees either side of that.
+#   textbook: only its thickness (3.8 cm, across y) fits between the fingers.
+#   pill bottle: held by the cap, which is a little wider than the bottle.
 OBJECTS: dict[str, ObjectType] = {
-    "mug": ObjectType(_mug, 0.065, 0.095),
-    "textbook": ObjectType(_textbook, 0.125, 0.17),
-    "bowl": ObjectType(_bowl, 0.080, 0.060),
-    "pill_bottle": ObjectType(_pill_bottle, 0.030, 0.081),
-    "can": ObjectType(_can, 0.040, 0.122, grasp=0.10),
+    "mug": ObjectType(_mug, 0.065, 0.036, 0.095, Grasp(0.078, across=(90, 60, 120))),
+    "textbook": ObjectType(_textbook, 0.125, 0.019, 0.17, Grasp(0.150, across=(90,))),
+    "bowl": ObjectType(_bowl, 0.080, 0.075, 0.060),
+    "pill_bottle": ObjectType(_pill_bottle, 0.030, 0.023, 0.082, Grasp(0.066)),
+    "can": ObjectType(_can, 0.040, 0.033, 0.122, Grasp(0.10)),
 }
 
 

@@ -6,7 +6,7 @@ set of different arm shapes is tried, and an answer only counts if no joint is n
 """
 
 import copy
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 import mujoco
@@ -37,9 +37,17 @@ def hand_pointing(direction, turn: float = 0.0) -> np.ndarray:
     return np.column_stack([c * x + s * y, -s * x + c * y, z])
 
 
-def hands_down() -> list[np.ndarray]:
+EVERY_WAY = tuple(np.radians([90, 0, 45, 135, 67.5, 22.5, 157.5, 112.5]))
+
+
+def hand_down(closing: float) -> np.ndarray:
+    """A hand pointing straight down whose fingers close along this direction on the table (radians)."""
+    return hand_pointing((0, 0, -1), np.pi / 2 - closing)
+
+
+def hands_down(closing: tuple[float, ...] | None = None) -> list[np.ndarray]:
     """Ways to turn a hand that points straight down. Half a circle covers every different grip."""
-    return [hand_pointing((0, 0, -1), t) for t in np.radians([0, 90, 45, 135, 22.5, 67.5, 112.5, 157.5])]
+    return [hand_down(angle) for angle in (EVERY_WAY if closing is None else closing)]
 
 
 @dataclass
@@ -66,6 +74,7 @@ class ArmSolver:
         for i in range(2):  # until see() says otherwise, both arms are in their resting pose
             self.data.qpos[arm_joints(model, i)] = HOME
             self.data.qpos[finger_joints(model, i)] = OPEN
+        self._measure_stretch(f"robot{index}_link2", f"robot{index}_link6")
         self.owner = np.array([model.body(model.geom_bodyid[g]).name for g in range(model.ngeom)])
         self.arm_geoms = np.array([n.startswith((f"robot{index}_", f"gripper{index}_")) for n in self.owner])
         self.hand_geoms = np.array([n.startswith(f"gripper{index}_") for n in self.owner])
@@ -74,6 +83,31 @@ class ArmSolver:
         # Until see() is called, loose objects are ignored: that asks about the layout, not today's clutter.
         self.ignored = self.loose.copy()
         self.let_go()
+
+    def _measure_stretch(self, shoulder: str, wrist: str) -> None:
+        """How long the arm can get from shoulder to wrist. Only the elbow, joint 4, changes that."""
+
+        def where(joints):
+            self.at(joints)
+            return self.data.body(shoulder).xpos.copy(), self.data.body(wrist).xpos.copy()
+
+        self.shoulder, wrist_at_rest = where(HOME)
+        hand = self.data.site_xpos[self.site]  # pointing straight down in the resting pose
+        self.wrist_beside = np.linalg.norm((hand - wrist_at_rest)[:2])
+        self.wrist_above = wrist_at_rest[2] - hand[2]
+        self.stretch = 0.0
+        for elbow in np.linspace(self.low[3], self.high[3], 100):
+            a, b = where([*HOME[:3], elbow, *HOME[4:]])
+            self.stretch = max(self.stretch, np.linalg.norm(b - a))
+
+    def too_far(self, position) -> bool:
+        """Is this further than the arm can stretch with its hand pointing straight down?
+
+        It only rules out the impossible, but at once, where solving would take seconds to give up.
+        """
+        out = np.linalg.norm(np.asarray(position[:2]) - self.shoulder[:2]) - self.wrist_beside
+        up = position[2] + L.TABLE_HEIGHT + self.wrist_above - self.shoulder[2]
+        return bool(np.hypot(max(out, 0.0), up) > self.stretch + 0.005)
 
     def see(self, data: mujoco.MjData, target: str | None = None) -> None:
         """Update where everything else is. The hand may come right up to the target, but not hit it."""
@@ -85,12 +119,21 @@ class ArmSolver:
 
     def carry(self, name: str, data: mujoco.MjData) -> None:
         """From now on, treat an object as part of the hand, held just as it is held in `data`."""
-        body = self.model.body(name)
+        body, hand = self.model.body(name).id, data.site_xmat[self.site].reshape(3, 3)
+        offset = hand.T @ (data.xpos[body] - data.site_xpos[self.site])
+        self._hold(name, offset, hand.T @ data.xmat[body].reshape(3, 3))
+
+    def imagine_carrying(self, name: str, height: float, across: float) -> None:
+        """Plan as if the hand already held an object, gripped `height` above its base.
+
+        `across` is the direction the fingers would close along, measured from the object's own x axis.
+        """
+        self._hold(name, np.array([0.0, 0.0, height]), hand_down(across).T)
+
+    def _hold(self, name: str, offset: np.ndarray, turn: np.ndarray) -> None:
         self.held = self.owner == name
-        self.held_qpos = self.model.jnt_qposadr[body.jntadr[0]]
-        hand = data.site_xmat[self.site].reshape(3, 3)
-        self.held_offset = hand.T @ (data.xpos[body.id] - data.site_xpos[self.site])
-        self.held_turn = hand.T @ data.xmat[body.id].reshape(3, 3)
+        self.held_qpos = self.model.jnt_qposadr[self.model.body(name).jntadr[0]]
+        self.held_offset, self.held_turn = offset, turn
         self.mine = self.arm_geoms | self.held
         self._notice_near_misses()
 
@@ -239,20 +282,32 @@ GRASP_HEIGHT = 0.05  # how far above a surface the fingers close
 BACK_OFF = 0.12  # the hand arrives this far above first, then moves straight down
 
 
-def reach_spot(solver: ArmSolver, position, height: float = GRASP_HEIGHT) -> list[Reach] | None:
-    """The comfiest way straight down to `height` above a place: poses from waiting above to being there."""
+def reach_spot(
+    solver: ArmSolver,
+    position,
+    height: float = GRASP_HEIGHT,
+    closing: tuple[float, ...] | None = None,
+    accept: Callable[[list[Reach]], bool] = lambda path: True,
+) -> list[Reach] | None:
+    """The comfiest way straight down to `height` above a place: poses from waiting above to being there.
+
+    `closing` lists the directions the fingers may close along. None means any. `accept` can turn a way
+    down, however comfy, for reasons of its own.
+    """
     at = np.array(position) + (0, 0, height)
+    if solver.too_far(at) or solver.too_far(at + (0, 0, BACK_OFF)):
+        return None
     best, best_room = None, 0.0
-    for rotation in hands_down():
+    for rotation in hands_down(closing):
         for there in solver.solutions(at, rotation):
             # Work upwards from the spot, the tight end, then reverse it to get the way in.
             path = solver.straight_line(there, at, at + (0, 0, BACK_OFF), rotation)
             if path is None:
                 continue
             room = min(pose.margin for pose in path)
-            if room > best_room:
+            if room > best_room and accept(path[::-1]):
                 best, best_room = path[::-1], room
-            if room >= COMFORTABLE:
-                return best
+                if room >= COMFORTABLE:
+                    return best
     return best
     return best
