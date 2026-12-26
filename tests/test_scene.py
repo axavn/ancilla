@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from ancilla import layout as L
+from ancilla.arms import Arms
 from ancilla.objects import OBJECTS
 from ancilla.reach import ANGLE_TOLERANCE, POSITION_TOLERANCE, ArmSolver, hand_pointing, reach_spot
 from ancilla.scene import HOME, TableScene, random_start
@@ -29,9 +30,10 @@ def test_objects_stand_still(env):
     """Left alone for 2 seconds, nothing tips, slides, sinks or jumps."""
     for _ in range(3):
         env.reset()
+        arms = Arms(env)  # they hold themselves up while time passes
         before = {name: env.object_pose(name)[0].copy() for name in OBJECTS}
-        for _ in range(2 * env.control_freq):
-            env.step(np.zeros(env.action_dim))
+        for _ in range(100):
+            arms.tick()
         for name in OBJECTS:
             position, lean = env.object_pose(name)
             assert lean < 1, f"{name} leans {lean:.1f} degrees"
@@ -99,9 +101,9 @@ def test_fingers_open_sideways(env, solvers):
     """Guards against turning the hand the wrong way round, which once made a good layout look impossible."""
     solver = solvers["left"]
     next(solver.solutions((0.30, -0.10, 0.20), hand_pointing((0, 0, -1))))
-    pads = [solver.data.geom(f"gripper0_right_finger{i}_pad_collision").xpos for i in (1, 2)]
-    apart = np.abs(pads[0] - pads[1])
-    assert apart[1] > GRIPPER_OPENING - 0.005 and apart[0] < 0.002 and apart[2] < 0.002
+    fingers = [solver.data.body(f"left/{side}_finger").xpos for side in ("left", "right")]
+    apart = np.abs(fingers[0] - fingers[1])
+    assert np.isclose(apart[1], GRIPPER_OPENING, atol=0.002) and apart[0] < 0.002 and apart[2] < 0.002
 
 
 def test_home_pose_is_clear(solvers):

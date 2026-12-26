@@ -20,8 +20,8 @@ from scipy.interpolate import CubicSpline
 
 from . import layout as L
 from .paths import Legs, NoPath, Planner
-from .reach import OPEN, ArmSolver, arm_joints
-from .scene import TableScene
+from .reach import ArmSolver, arm_joints
+from .scene import FINGERS_OPEN, FINGERS_SHUT, TableScene
 
 STIFFNESS = 400.0
 DAMPING = 2 * np.sqrt(STIFFNESS)
@@ -35,7 +35,6 @@ SETTLE_TIME = 0.6
 BLOCKED_ERROR = 0.08  # radians behind the plan that means something is in the way
 BLOCKED_TIME = 0.10
 
-SHUT = (0.0, 0.0)
 GRIP_TIME = 1.0  # the most time to allow for the fingers to finish moving
 
 
@@ -78,23 +77,18 @@ class _Leg:
 
 class _Arm:
     def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, name: str):
-        index = L.ARMS.index(name)
         self.name = name
         self.solver = ArmSolver(model, name)
         self.planner = Planner(self.solver, name)
-        self.qpos = arm_joints(model, index)
-        self.dofs = np.array([model.joint(f"robot{index}_joint{k}").dofadr[0] for k in range(1, 8)])
-        self.motors = np.array([model.actuator(f"robot{index}_torq_j{k}").id for k in range(1, 8)])
+        self.qpos = arm_joints(model, name)
+        self.dofs = np.array([model.joint(f"{name}/joint{k}").dofadr[0] for k in range(1, 8)])
+        self.motors = np.array([model.actuator(f"{name}/motor{k}").id for k in range(1, 8)])
         self.limits = model.actuator_ctrlrange[self.motors, 1]
-        self.finger_motors = [
-            model.actuator(f"gripper{index}_right_gripper_finger_joint{k}").id for k in (1, 2)
-        ]
-        self.finger_dofs = [model.joint(f"gripper{index}_right_finger_joint{k}").dofadr[0] for k in (1, 2)]
-        self.finger_bodies = [
-            {f"gripper{index}_right_{side}finger", f"gripper{index}_right_finger_joint{k}_tip"}
-            for k, side in ((1, "left"), (2, "right"))
-        ]
-        data.ctrl[self.finger_motors] = OPEN
+        self.finger_motor = model.actuator(f"{name}/fingers").id
+        self.finger_dofs = [model.joint(f"{name}/finger_joint{k}").dofadr[0] for k in (1, 2)]
+        self.finger_bodies = [f"{name}/left_finger", f"{name}/right_finger"]
+        data.ctrl[self.finger_motor] = FINGERS_OPEN
+        self.load: int | None = None  # the body it is holding up, if any
         self.legs: list[_Leg] = []
         self.leg_started = 0.0
         self.behind_since: float | None = None
@@ -215,7 +209,9 @@ class Arms:
         arm, began, stops = self.arms[name], self.data.time, self._stops
         if self.stopped:
             return Result(False, "stopped: the arms are frozen until someone resumes them")
-        self.data.ctrl[arm.finger_motors] = SHUT if shut else OPEN
+        if not shut:
+            arm.load = None
+        self.data.ctrl[arm.finger_motor] = FINGERS_SHUT if shut else FINGERS_OPEN
         still_for = 0
         while still_for < 3 and self.data.time - began < GRIP_TIME:
             self.tick()
@@ -226,14 +222,18 @@ class Arms:
             still_for = still_for + 1 if np.abs(self.data.qvel[arm.finger_dofs]).max() < 0.005 else 0
         return Result(True, "fingers shut" if shut else "fingers open", seconds=self.data.time - began)
 
+    def hold_up(self, name: str, thing: str) -> None:
+        """Allow for an object's weight from now until the fingers open. Without this the hand sags."""
+        self.arms[name].load = self.model.body(thing).id
+
     def pinching(self, name: str) -> set[str]:
         """Names of the loose objects that both fingers are touching right now."""
         arm, touched = self.arms[name], [set(), set()]
         for contact in self.data.contact[: self.data.ncon]:
             pair = int(contact.geom1), int(contact.geom2)
             for geom, other in (pair, pair[::-1]):
-                for finger, bodies in enumerate(arm.finger_bodies):
-                    if arm.solver.owner[geom] in bodies and arm.solver.loose[other]:
+                for finger, body in enumerate(arm.finger_bodies):
+                    if arm.solver.owner[geom] == body and arm.solver.loose[other]:
                         touched[finger].add(str(arm.solver.owner[other]))
         return touched[0] & touched[1]
 
@@ -271,7 +271,16 @@ class Arms:
         wanted = plan_acceleration + STIFFNESS * (plan - angles) + DAMPING * (plan_speed - speeds)
         inertia = self._mass[np.ix_(arm.dofs, arm.dofs)]
         carry = self.data.qfrc_bias[arm.dofs] - self.data.qfrc_passive[arm.dofs]  # gravity, spin, joint drag
+        if arm.load is not None:
+            carry = carry + self._weight_of(arm)
         self.data.ctrl[arm.motors] = np.clip(inertia @ wanted + carry, -arm.limits, arm.limits)
+
+    def _weight_of(self, arm: _Arm) -> np.ndarray:
+        """The torque each joint needs to hold up what is in the hand."""
+        jac = np.zeros((3, self.model.nv))
+        hand = self.model.site_bodyid[arm.solver.site]
+        mujoco.mj_jac(self.model, self.data, jac, None, self.data.xipos[arm.load], hand)
+        return jac[:, arm.dofs].T @ (-self.model.opt.gravity * self.model.body_mass[arm.load])
 
     def _plan_now(self, arm: _Arm):
         while arm.legs:

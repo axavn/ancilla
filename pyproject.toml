@@ -7,8 +7,10 @@ requires-python = ">=3.12"
 dependencies = [
     "claude-agent-sdk>=0.2.205",
     "imageio[ffmpeg]>=2.39.0",
-    "mujoco==3.9.0", # robosuite 1.5.2 crashes on MuJoCo 3.10 and later
-    "robosuite==1.5.2",
+    "mujoco==3.9.0", # the version every check was run on
+    "numpy>=2.0",
+    "pillow>=11",
+    "scipy>=1.14",
 ]
 
 [build-system]

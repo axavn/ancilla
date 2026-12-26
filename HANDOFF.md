@@ -3,7 +3,7 @@
 Read this first when picking the project up in a new session. It holds what the code and README don't:
 the goal, the decisions already made, the plan, and the traps. Update it at the end of every step.
 
-**Last updated:** 2026-12-25, after step 3b.
+**Last updated:** 2026-12-25, after switching to Menagerie's arm and putting the table against a wall.
 
 ## The goal
 
@@ -23,7 +23,9 @@ Must be finished before **8 January 2027**, ideally much sooner. The demo runs o
 - **The bin is only for things being thrown away and the tub only for dishes.** The book never goes in
   either: when it is put away, it stands at the back of the table (owner, 2026-12-25). The spot
   descriptions tell the agent what the bin and tub are for, and `check_pick.py` never tries the book there.
-- The table itself is the work area; there is no separate mat.
+- The table itself is the work area; there is no separate mat. It stands flush against a wall (owner, 2026-12-25).
+- **The arm is MuJoCo Menagerie's Panda; robosuite is gone** (owner, 2026-12-25). The last
+  robosuite version is commit 6c9ac99.
 - No shelves and no raised ledge. Keeping pills away from a toddler is not a concern for now.
 - Arms 1.3 m apart. Tub and bin side by side at the back (moved there at the owner's request, 2026-12-25).
   The left arm serves the tub and the right arm the bin; objects are passed across the middle. The right arm
@@ -69,6 +71,42 @@ If time runs short, cut the growth to 25 objects first, then the mid-air handove
   "middle" is not a spot the agent may choose, because it has to stay clear.
 - Still open: the bowl. It is 15 cm wide and the fingers open 8 cm, so it has to be held by its rim.
 
+## The work table: what the owner wants next (2026-12-25)
+
+**Objects:** laptop, mouse, water bottle, gum pack, notebook, a cup of pencils and pens, eraser, calculator,
+iPad, lamp, candle, digital camera, chip bag, stack of napkins, a cup with fork, spoon and knife, two more
+books, tape measure, charger. The table stands flush against a wall.
+
+**New skills, none built yet:**
+
+- **Books:** stack them, unstack them, and stand them side by side. Side by side is close to what the textbook
+  does today. Stacking is harder: the fingers can't get under a book lying flat, so it probably needs the
+  books to overhang a little, or a grip on the spine edge.
+- Take one pencil, pen, fork, spoon or knife out of its cup, or move the whole cup.
+- Take one napkin off the stack **by its corner** and **lay it down flat** (owner, 2026-12-25). Crumpled doesn't count.
+- Turn on the lamp.
+- Measure something with the tape measure when asked. Idea: a sliding tape on a spring, one hand holding the
+  case and the other pulling the tab, with the reading taken from the slide. It must be the tape's own reading,
+  not the simulator's exact size, or the skill is fake.
+- Plug in the charger when asked. Idea: a socket on the wall or a power strip on the table, a plug with a block
+  to grip, and a slow push that stops on force. The socket has to be a hole made of boxes, a few mm wider than
+  the pins. A good use for RL if rules aren't precise enough: objects land up to 8 mm off today.
+
+### Cloth: what was tried (2026-12-25)
+
+- **nedo (github.com/zhojyu/nedo) can't run on this PC.** Its code stops with "NeDO requires a CUDA GPU", and this
+  PC has an AMD card. It simulates cloth only: its Franka example replays a recorded arm, so it wouldn't
+  decide grips or move our arms. Matthew Hamilton's post runs that same example on a Mac, 24 minutes for one fold.
+- **MuJoCo's own cloth works here.** A 16 cm napkin of 9 x 9 points runs at about real time, three at 0.2x. That
+  needs `opt.solver = CG`, 30 iterations and a sparse jacobian; the default solver is about 15 times slower.
+- **Pinching the top sheet of a flat stack is not reliable:** 3 of 15 different tries. Once the stack fell through
+  the table. When it works, only the top napkin comes, but it is put down crumpled. Video: `outputs/napkin_test.mp4`.
+- **Try next, with rules:** pinch a corner that sticks out, lift, then lower it while dragging sideways so it
+  unrolls flat, perhaps with the second arm holding another corner. Use a finer mesh at the corner, and score
+  how flat it lies. RL is the backup: it needs no dataset, but cloth runs slowly here.
+- The arm code asks each contact for its two shapes. Cloth contacts answer -1, which would be read as the last
+  shape in the scene. Handle that before cloth goes into the real scene.
+
 ## Before step 4
 
 - The tub holds the mug, pill bottle and can together, one to a quarter (`L.release_points`). The bin still
@@ -107,16 +145,17 @@ Gaps in it that were filled with a guess. Check these with the owner before grad
   clears an older stop before it starts.
 - **A comfy way down can be a dead end.** Some arm shapes reach an object but can't be raised to crossing
   height. `Planner.way_down` only accepts ways it can also get to from rest.
-- **`env.reset()` rebuilds the simulation.** Fetch `env.mj` again and make a new `Mover` or `Arms` after it.
-- **MuJoCo must stay at 3.9.0.** robosuite 1.5.2 crashes on 3.10 and later.
+- **After `env.reset()`, make a new `Mover` or `Arms`.** The old one remembers the old plans.
+- **`robot/` is not in git.** `scripts/get_robot.py` downloads it. Without it the scene can't be built.
+- **The motors must be told what they carry** (`Arms.hold_up`). They work from the arm's exact weight, so an
+  extra 900 g made the hand sag by 0.7 degrees. robosuite's made-up weights had hidden this.
+- **Menagerie's own gripper motor is weak:** 2 N a finger. `scene.py` replaces it with 20 N. At 35 N one mug move failed.
+- **MuJoCo is pinned to 3.9.0** because every check was run on it. Nothing else holds it there any more.
 - **`xpos` goes stale.** Changing `qpos` by hand doesn't move `xpos` or `xmat` until `mj_kinematics` runs.
   `env.place` now does that itself; anything else that writes `qpos` must too.
-- **Memory.** robosuite reserves 1.3 GB per simulation; `scene.py` caps it at 64 MB. Scenes also refer to
-  themselves, so call `gc.collect()` between them in a loop.
-- **Air drag** is off on purpose. With it on, robosuite's placeholder inertia stalled the wrists.
-- **The fingers open along the hand's x axis**, 8 cm at most, and the palm is only 3 cm above the grip
+- **The fingers open along the hand's x axis**, 8 cm at most, and the palm is only about 4 cm above the grip
   point. Tall objects have to be held near the top.
-- **Pictures:** collision shapes are geom group 0 and must be hidden, or everything looks green and blocky.
+- **Pictures:** collision shapes are geom groups 0 (ours) and 3 (the arms') and must be hidden, or everything looks green and blocky.
 - **Scoring:** make sure an object doesn't start on its target. That once counted as a success.
 - **Timing:** the first physics step compiles code, so leave it out of speed measurements.
 - One early run saved an all-black picture. It never happened again and was never explained.
@@ -129,7 +168,7 @@ processor. PyTorch and Stable-Baselines3 are **not installed yet**; add them whe
 
 ## Check that everything still works
 
-    uv run pytest                              # 88 tests, about two minutes
+    uv run pytest                              # 90 tests, about two minutes
     uv run python scripts/check_reach.py       # step 1, about a minute
     uv run python scripts/check_moves.py       # step 2, 30 s
     uv run python scripts/check_pick.py        # step 3, about a minute; add --tries 4 for a better answer

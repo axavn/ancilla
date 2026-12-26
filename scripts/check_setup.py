@@ -12,69 +12,50 @@ from pathlib import Path
 OUTPUTS = Path(__file__).resolve().parent.parent / "outputs"
 
 
-def make_env(offscreen: bool):
-    import robosuite as suite
-
-    return suite.make(
-        "TwoArmLift",
-        robots=["Panda", "Panda"],
-        env_configuration="opposed",
-        has_renderer=False,
-        has_offscreen_renderer=offscreen,
-        use_camera_obs=False,
-        control_freq=20,
-        horizon=1000,
-        seed=0,
-    )
-
-
 def check_arms() -> None:
     import imageio.v2 as imageio
-    import numpy as np
 
-    env = make_env(offscreen=True)
-    obs = env.reset()
-    start = [obs[f"robot{i}_eef_pos"].copy() for i in (0, 1)]
+    from ancilla.arms import Arms
+    from ancilla.scene import TableScene
 
-    # Each arm takes 7 numbers: move xyz, rotate xyz, gripper. Push both arms straight up.
-    assert env.action_dim == 14, f"expected 14 action numbers, got {env.action_dim}"
-    action = np.zeros(env.action_dim)
-    action[[2, 9]] = 0.5
+    env = TableScene(seed=0)
+    arms = Arms(env)
+    arms.tick()  # the first steps are slower, so keep them out of the timing
 
-    env.step(np.zeros(env.action_dim))  # first step compiles code, so keep it out of the timing
-    steps, step_seconds, frames = 40, 0.0, []
-    for _ in range(steps):
+    ticks, tick_seconds = 100, 0.0
+    for _ in range(ticks):
         t = time.perf_counter()
-        obs = env.step(action)[0]
-        step_seconds += time.perf_counter() - t
-        frames.append(env.sim.render(width=640, height=480, camera_name="frontview")[::-1])
+        arms.tick()
+        tick_seconds += time.perf_counter() - t
+    print(f"simulation ran at {ticks * 0.02 / tick_seconds:.1f}x real time (physics only)")
 
-    rises = [obs[f"robot{i}_eef_pos"][2] - start[i][2] for i in (0, 1)]
-    env.close()
+    frames = []
+    film = lambda: frames.append(env.picture("user", 640, 480))
+    for arm, spot in (("left", "back_left"), ("right", "back_right")):
+        result = arms.go_to(arm, spot, film)
+        print(f"{arm} arm: {result.reason}")
+        assert result.ok, "an arm did not get where it was sent"
 
     OUTPUTS.mkdir(exist_ok=True)
     imageio.imwrite(OUTPUTS / "arms.png", frames[-1])
-    imageio.mimwrite(OUTPUTS / "arms.mp4", frames, fps=20)
-
-    print(f"hands rose {rises[0] * 100:.1f} cm and {rises[1] * 100:.1f} cm")
-    print(f"simulation ran at {steps / 20 / step_seconds:.1f}x real time (physics only)")
-    assert min(rises) > 0.05, "an arm did not move up as commanded"
+    imageio.mimwrite(OUTPUTS / "arms.mp4", frames, fps=50)
     assert frames[-1].std() > 5, "the rendered picture is blank"
     print("ARMS OK")
 
 
 def check_window() -> None:
-    import mujoco
     import mujoco.viewer
 
-    env = make_env(offscreen=False)
-    env.reset()
-    model, data = env.sim.model._model, env.sim.data._data
-    with mujoco.viewer.launch_passive(model, data) as viewer:
-        viewer.opt.geomgroup[0] = 0  # hide the plain shapes used only for collisions
+    from ancilla.arms import Arms
+    from ancilla.scene import TableScene, hide_collision_shapes
+
+    env = TableScene(seed=0)
+    arms = Arms(env)
+    with mujoco.viewer.launch_passive(*env.mj) as viewer:
+        hide_collision_shapes(viewer.opt)
         end, frames = time.time() + 4, 0
         while viewer.is_running() and time.time() < end:
-            mujoco.mj_step(model, data)
+            arms.tick()
             viewer.sync()
             frames += 1
     assert frames > 10, "the window closed straight away"

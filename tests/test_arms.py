@@ -144,8 +144,8 @@ def test_blocked_arm_says_what_is_in_the_way():
     """The book appears after the path was planned, so the hand really does run into it."""
     env, arms = new_arms(("textbook",))
     env.place("textbook", L.SPOTS["back_right"].position)
-    dof = env.sim.model.body_dofadr[env.sim.model.body_name2id("textbook")]
-    env.sim.model.dof_damping[dof : dof + 6] = 1e6  # hold it fast, so that it can't just be pushed over
+    dof = env.model.body("textbook").dofadr[0]
+    env.model.dof_damping[dof : dof + 6] = 1e6  # hold it fast, so that it can't just be pushed over
     appeared = []
 
     def on_tick():

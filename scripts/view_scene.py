@@ -9,10 +9,9 @@ import argparse
 import time
 from pathlib import Path
 
-import numpy as np
-
 from ancilla import layout as L
-from ancilla.scene import CAMERAS, TableScene
+from ancilla.arms import Arms
+from ancilla.scene import CAMERAS, TableScene, hide_collision_shapes
 
 OUTPUTS = Path(__file__).resolve().parent.parent / "outputs"
 
@@ -34,16 +33,16 @@ def watch(env: TableScene) -> None:
 
     model, data = env.mj
     with mujoco.viewer.launch_passive(model, data, show_left_ui=False, show_right_ui=False) as viewer:
-        viewer.opt.geomgroup[0] = 0  # hide the plain shapes used only for collisions
+        hide_collision_shapes(viewer.opt)
         viewer.opt.sitegroup[:] = 0
         viewer.cam.lookat[:] = (-0.05, 0, L.TABLE_HEIGHT + 0.1)
         viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 2.0, 180, -30
-        still = np.zeros(env.action_dim)
+        arms = Arms(env)  # they hold themselves still
         while viewer.is_running():
             start = time.perf_counter()
-            env.step(still)
+            arms.tick()
             viewer.sync()
-            time.sleep(max(0, 1 / env.control_freq - (time.perf_counter() - start)))
+            time.sleep(max(0, 0.02 - (time.perf_counter() - start)))
 
 
 if __name__ == "__main__":
@@ -53,6 +52,6 @@ if __name__ == "__main__":
     parser.add_argument("--save", action="store_true")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
-    env = TableScene(seed=args.seed, has_offscreen_renderer=args.save)
+    env = TableScene(seed=args.seed)
     env.reset()
     save(env) if args.save else watch(env)

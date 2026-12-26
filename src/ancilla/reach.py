@@ -13,13 +13,12 @@ import mujoco
 import numpy as np
 
 from . import layout as L
-from .scene import HOME
+from .scene import FINGERS_OPEN, HOME
 
 POSITION_TOLERANCE = 0.001  # 1 mm
 ANGLE_TOLERANCE = np.radians(0.5)
 CLEARANCE = 0.02  # while travelling, keep this far from everything else
 GAP = 0.005  # and even close to a spot, keep this far from loose objects
-OPEN = (0.04, -0.04)  # finger joint positions with the gripper fully open
 JOINT_MARGIN = np.radians(3)  # stay this far from every joint limit
 COMFORTABLE = np.radians(20)  # stop looking for a better pose once every joint has this much room
 
@@ -61,23 +60,23 @@ class ArmSolver:
     """Works on its own copy of the simulation state, so solving never moves the real arms."""
 
     def __init__(self, model: mujoco.MjModel, arm: str):
-        index = L.ARMS.index(arm)
         self.model = copy.deepcopy(model)
         self.data = mujoco.MjData(self.model)
-        self.base, self.facing = np.array(L.ARM_BASE[arm]), (np.pi / 2, -np.pi / 2)[index]
-        self.site = model.site(f"gripper{index}_right_grip_site").id
-        joints = [model.joint(f"robot{index}_joint{i}") for i in range(1, 8)]
+        self.base, self.facing = np.array(L.ARM_BASE[arm]), (np.pi / 2, -np.pi / 2)[L.ARMS.index(arm)]
+        self.site = model.site(f"{arm}/grip").id
+        joints = [model.joint(f"{arm}/joint{i}") for i in range(1, 8)]
         self.qpos = np.array([j.qposadr[0] for j in joints])
         self.dofs = np.array([j.dofadr[0] for j in joints])
-        self.fingers = finger_joints(model, index)
+        self.fingers = finger_joints(model, arm)
         self.low, self.high = np.array([j.range for j in joints]).T
-        for i in range(2):  # until see() says otherwise, both arms are in their resting pose
-            self.data.qpos[arm_joints(model, i)] = HOME
-            self.data.qpos[finger_joints(model, i)] = OPEN
-        self._measure_stretch(f"robot{index}_link2", f"robot{index}_link6")
+        for side in L.ARMS:  # until see() says otherwise, both arms are in their resting pose
+            self.data.qpos[arm_joints(model, side)] = HOME
+            self.data.qpos[finger_joints(model, side)] = FINGERS_OPEN
+        self._measure_stretch(f"{arm}/link2", f"{arm}/link6")
         self.owner = np.array([model.body(model.geom_bodyid[g]).name for g in range(model.ngeom)])
-        self.arm_geoms = np.array([n.startswith((f"robot{index}_", f"gripper{index}_")) for n in self.owner])
-        self.hand_geoms = np.array([n.startswith(f"gripper{index}_") for n in self.owner])
+        hand = {f"{arm}/{part}" for part in ("hand", "left_finger", "right_finger")}
+        self.arm_geoms = np.array([n.startswith(f"{arm}/") for n in self.owner])
+        self.hand_geoms = np.array([n in hand for n in self.owner])
         self.loose = np.array([model.body_dofnum[model.body_rootid[b]] == 6 for b in model.geom_bodyid])
         self.margins = model.geom_margin.copy()
         # Until see() is called, loose objects are ignored: that asks about the layout, not today's clutter.
@@ -121,19 +120,21 @@ class ArmSolver:
         """From now on, treat an object as part of the hand, held just as it is held in `data`."""
         body, hand = self.model.body(name).id, data.site_xmat[self.site].reshape(3, 3)
         offset = hand.T @ (data.xpos[body] - data.site_xpos[self.site])
-        self._hold(name, offset, hand.T @ data.xmat[body].reshape(3, 3))
+        self._hold(name, offset, hand.T @ data.xmat[body].reshape(3, 3), data.qpos[self.fingers].copy())
 
-    def imagine_carrying(self, name: str, height: float, across: float) -> None:
-        """Plan as if the hand already held an object, gripped `height` above its base.
+    def imagine_carrying(self, name: str, height: float, width: float, across: float) -> None:
+        """Plan as if the hand already held an object, gripped `height` above its base
+        with the fingers `width` apart.
 
         `across` is the direction the fingers would close along, measured from the object's own x axis.
         """
-        self._hold(name, np.array([0.0, 0.0, height]), hand_down(across).T)
+        self._hold(name, np.array([0.0, 0.0, height]), hand_down(across).T, width / 2)
 
-    def _hold(self, name: str, offset: np.ndarray, turn: np.ndarray) -> None:
+    def _hold(self, name: str, offset: np.ndarray, turn: np.ndarray, closed) -> None:
         self.held = self.owner == name
         self.held_qpos = self.model.jnt_qposadr[self.model.body(name).jntadr[0]]
         self.held_offset, self.held_turn = offset, turn
+        self.finger_places = (closed, FINGERS_OPEN)  # it arrives with them closed, then opens them
         self.mine = self.arm_geoms | self.held
         self._notice_near_misses()
 
@@ -247,8 +248,17 @@ class ArmSolver:
 
         With a clearance (at most CLEARANCE), also anything else that is closer than that.
         """
-        if self.held_qpos is not None:
+        if self.held_qpos is None:
+            return self._hits(clearance)
+        hits = []
+        for place in self.finger_places:  # ends with them open, which is how everything else expects them
+            self.data.qpos[self.fingers] = place
+            mujoco.mj_kinematics(self.model, self.data)
             self._move_held_object()
+            hits += self._hits(clearance)
+        return hits
+
+    def _hits(self, clearance: float) -> list[tuple[str, str]]:
         mujoco.mj_collision(self.model, self.data)
         hits = []
         for c in self.data.contact[: self.data.ncon]:
@@ -270,12 +280,12 @@ class ArmSolver:
         return hits
 
 
-def arm_joints(model: mujoco.MjModel, index: int) -> np.ndarray:
-    return np.array([model.joint(f"robot{index}_joint{k}").qposadr[0] for k in range(1, 8)])
+def arm_joints(model: mujoco.MjModel, arm: str) -> np.ndarray:
+    return np.array([model.joint(f"{arm}/joint{k}").qposadr[0] for k in range(1, 8)])
 
 
-def finger_joints(model: mujoco.MjModel, index: int) -> np.ndarray:
-    return np.array([model.joint(f"gripper{index}_right_finger_joint{k}").qposadr[0] for k in (1, 2)])
+def finger_joints(model: mujoco.MjModel, arm: str) -> np.ndarray:
+    return np.array([model.joint(f"{arm}/finger_joint{k}").qposadr[0] for k in (1, 2)])
 
 
 GRASP_HEIGHT = 0.05  # how far above a surface the fingers close

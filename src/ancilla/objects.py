@@ -93,6 +93,7 @@ class Grasp:
     """How a hand pointing straight down takes hold of an object that is standing up."""
 
     height: float  # how far above the object's base the fingers close
+    width: float  # how far apart they are once they have
     # The directions the fingers may close along, in degrees from the object's own x axis. They turn with
     # the object. None means any direction will do, which is only true of round things.
     across: tuple[float, ...] | None = None
@@ -114,15 +115,15 @@ class ObjectType:
 
 # Everything is held near its top: any lower and it would hit the palm, which is only 2.6 cm above the grip
 # point. Held above its middle, an object also hangs steadily rather than swinging over.
-#   mug: the handle points along x, so the fingers close across y, or up to 30 degrees either side of that.
+#   mug: the handle points along x, so the fingers close across y, or up to 45 degrees either side of that.
 #   textbook: only its thickness (3.8 cm, across y) fits between the fingers.
 #   pill bottle: held by the cap, which is a little wider than the bottle.
 OBJECTS: dict[str, ObjectType] = {
-    "mug": ObjectType(_mug, 0.065, 0.036, 0.095, Grasp(0.078, across=(90, 60, 120))),
-    "textbook": ObjectType(_textbook, 0.125, 0.019, 0.17, Grasp(0.150, across=(90,))),
+    "mug": ObjectType(_mug, 0.065, 0.036, 0.095, Grasp(0.078, 0.072, across=(90, 60, 120, 45, 135))),
+    "textbook": ObjectType(_textbook, 0.125, 0.019, 0.17, Grasp(0.150, 0.038, across=(90,))),
     "bowl": ObjectType(_bowl, 0.080, 0.075, 0.060),
-    "pill_bottle": ObjectType(_pill_bottle, 0.030, 0.023, 0.082, Grasp(0.066)),
-    "can": ObjectType(_can, 0.040, 0.033, 0.122, Grasp(0.10)),
+    "pill_bottle": ObjectType(_pill_bottle, 0.030, 0.023, 0.082, Grasp(0.066, 0.046)),
+    "can": ObjectType(_can, 0.040, 0.033, 0.122, Grasp(0.10, 0.066)),
 }
 
 

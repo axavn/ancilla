@@ -26,14 +26,14 @@ def to_pixel(model, camera: str, point, width: int, height: int) -> tuple[float,
 
 def main() -> None:
     OUTPUTS.mkdir(exist_ok=True)
-    env = TableScene(objects=(), seed=0, has_offscreen_renderer=True)
+    env = TableScene(objects=(), seed=0)
     env.reset()
     model, data = env.mj
 
     # Move the arms aside so they don't cover the labels. This is only for the picture.
-    for index in range(2):
-        data.qpos[model.joint(f"robot{index}_joint2").qposadr[0]] = -1.2
-        data.qpos[model.joint(f"robot{index}_joint4").qposadr[0]] = -2.8
+    for arm in L.ARMS:
+        data.joint(f"{arm}/joint2").qpos = -1.2
+        data.joint(f"{arm}/joint4").qpos = -2.8
     mujoco.mj_forward(model, data)
     image = Image.fromarray(np.ascontiguousarray(env.picture("user")))
     draw, font = ImageDraw.Draw(image), ImageFont.load_default(18)

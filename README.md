@@ -11,7 +11,10 @@ The plan, decisions and next steps are in [HANDOFF.md](HANDOFF.md).
 
 ## Set up
 
-Install [uv](https://docs.astral.sh/uv/), then run `uv sync` in this folder.
+Install [uv](https://docs.astral.sh/uv/), then run these in this folder:
+
+    uv sync
+    uv run python scripts/get_robot.py     # downloads the arm, 34 MB, from MuJoCo Menagerie
 
 ## Run
 
@@ -39,7 +42,7 @@ limit. Leave `ANTHROPIC_API_KEY` unset, or it bills that key instead of using th
 | `src/ancilla/layout.py` | Sizes, positions and the named spots. Plain numbers with no simulator code, so the agent can use it. |
 | `src/ancilla/shapes.py` | Helpers that write MuJoCo shapes: a simple one for physics and a nice one for looks |
 | `src/ancilla/objects.py` | The mug, textbook, bowl, pill bottle and can |
-| `src/ancilla/scene.py` | Puts it all together on top of robosuite, with random starts |
+| `src/ancilla/scene.py` | Puts it all together: Menagerie's two arms, the work table, the wall and random starts |
 | `src/ancilla/reach.py` | Inverse kinematics: finds joint angles that put a hand somewhere without hitting anything |
 | `src/ancilla/paths.py` | Plans the way there: lift, travel across, come straight down |
 | `src/ancilla/arms.py` | Drives the motors along the plan, notices when an arm is blocked, and handles Stop |
@@ -47,6 +50,13 @@ limit. Leave `ANTHROPIC_API_KEY` unset, or it bills that key instead of using th
 
 ## Choices, and why
 
+- **The arm is MuJoCo Menagerie's Franka Panda,** which uses the weights Franka publishes for each part. It
+  replaced robosuite's, whose weights were stand-ins. We change two things about it: its motors take a raw
+  torque, because `arms.py` works out how hard to push, and its fingers squeeze with 20 N instead of 2.
+- **The motors are told the weight of what they carry,** as on a real Panda. Without that, the 900 g textbook
+  made the whole hand sag by 0.7 degrees.
+- **The planner checks the fingers both closed and open while carrying.** Open fingers can pass either side of
+  a mug's rim that closed ones would land on.
 - **Arms 1.3 m apart, bolted to the table.** One arm is enough to lift any of these objects, so the
   arms only need to share a strip down the middle, for passing things across. Tested at 1.1 to 1.5 m:
   at 1.4 m the shared strip is less than 20 cm wide.
@@ -68,7 +78,7 @@ limit. Leave `ANTHROPIC_API_KEY` unset, or it bills that key instead of using th
 - **"Half full" is a fact about the mug, not simulated liquid.** The coffee is only for looks.
 - **Lift, cross, come down.** The hand crosses the table about 30 cm up; the tallest object is 17 cm.
   Before the arm sets off, the crossing is checked for bumps every 2 degrees, with 2 cm to spare.
-- **Everything is held near its top.** The palm is only 2.6 cm above the grip point, so a lower grip would
+- **Everything is held near its top.** The palm is only about 4 cm above the grip point, so a lower grip would
   hit the object. Held above its middle, it also hangs steadily.
 - **Each object says which way it can be gripped,** and that turns with the object. The can and the pill
   bottle work from any side. The mug is gripped away from its handle, and the textbook across its thickness.
@@ -79,32 +89,29 @@ limit. Leave `ANTHROPIC_API_KEY` unset, or it bills that key instead of using th
 - **Nothing is picked up until the spot is known to be free and reachable.**
 - **Stop never opens the fingers,** so whatever is being carried stays held.
 - **Arms take turns.** Before one moves an object, the other goes back to rest.
-- **Our own motor control, not robosuite's.** It is about 20 lines in `arms.py`, so what the arm does is
+- **Our own motor control.** It is about 20 lines in `arms.py`, so what the arm does is
   readable, and Stop is checked before every 2 ms physics step.
 - **Stop forgets the old plan.** Resuming only allows new commands, so nothing moves unexpectedly.
-- **Air drag is off.** MuJoCo guesses a part's size from its weight and inertia, and robosuite's
-  placeholder numbers made the 10 gram fingertips look like 2.4 m cubes. The drag stalled the wrists.
-- **Each copy of the simulation reserves 64 MB.** robosuite's settings reserve 1.3 GB and use about 2 MB.
-- **MuJoCo is held at 3.9.0.** robosuite 1.5.2 crashes on 3.10 and later.
+- **MuJoCo is held at 3.9.0,** the version every check was run on.
 
 ## Known limits
 
+- All of this was measured with Menagerie's arm and the wall in place.
 - Step 2 was measured with empty hands, an empty table and one arm moving at a time: 72 of 72 moves
-  arrived, at worst 0.14 mm off. The motors know the simulated arm's exact weight, which a real arm never
+  arrived, at worst 0.12 mm off. The motors know the simulated arm's exact weight, which a real arm never
   would, so a real one would be less accurate.
-- Stop is not literally instant. In 88 random stops the hand needed at most 0.42 s and 2.3 cm to come
+- Stop is not literally instant. In 87 random stops the hand needed at most 0.30 s and 1.3 cm to come
   to rest (typically 0.22 s and 0.4 cm).
-- Step 3 was measured from 428 random starts: 276 with one arm (`--tries 3`) and 152 where the object had to
-  be passed across (`--pass --tries 2`). Whenever the spot was free the move worked: 394 of 394. The other
-  34 were refused before anything moved, because another object stood on the spot or right beside it.
-  Nothing was dropped or bumped, and the arm's own verdict was never wrong. The worst landing was 5.0 mm
-  from the spot, because objects creep in the fingers while carried.
-  After the tub was split into quarters, a shorter repeat of 168 tries gave the same picture: 153 of 153.
-- Those tries move one object each. Filling a container was tested apart, with `check_containers.py --tries 3`.
-  The tub took the mug, pill bottle and can 18 of 18 times, all still standing. The bin took all three only
-  3 of 18 times, and otherwise truthfully said there was no room left for the third.
+- Step 3 was measured from 444 random starts: 368 with one arm (`--tries 4`) and 76 where the object had to
+  be passed across (`--pass`). Whenever the spot was free the move worked: 412 of 412. The other 32 were
+  refused before anything moved, because another object stood on the spot or right beside it. Nothing was
+  dropped or bumped, and the arm's own verdict was never wrong. The worst landing was 8.2 mm from the spot
+  (it was 5.0 mm with robosuite's arm), because objects creep in the fingers while carried.
+- Those tries move one object each. Filling a container was tested apart, with `check_containers.py --tries 4`.
+  The tub took the mug, pill bottle and can 24 of 24 times, all still standing. The bin took all three only
+  4 of 24 times, and otherwise truthfully said there was no room left for the third.
 - The arms get object positions straight from the simulator. There is no camera or vision.
 - Objects must be standing. One that has fallen over is reported, not picked up.
 - A failed move is explained but not retried. Retrying comes in steps 4 and 5.
-- robosuite officially supports macOS and Linux. This runs on Windows 10 with an AMD GPU. One early
-  run saved an all-black picture, never repeated and not explained. The scripts stop if it happens.
+- This runs on Windows 10 with an AMD GPU. One early run, before the switch to Menagerie's arm, saved an
+  all-black picture, never repeated and not explained. The scripts stop if it happens.

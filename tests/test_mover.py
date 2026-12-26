@@ -6,7 +6,7 @@ import pytest
 from ancilla import layout as L
 from ancilla.mover import ON_SPOT, Mover
 from ancilla.reach import hand_down
-from ancilla.scene import TableScene
+from ancilla.scene import FINGERS_OPEN, FINGERS_SHUT, TableScene
 
 START = (0.30, -0.15, 0.0)
 AWAY = (0.30, 0.40, 0.0)
@@ -227,7 +227,7 @@ def test_notices_the_can_moving_before_it_is_gripped(mover):
 
 
 def test_notices_an_empty_grip(mover):
-    closing = lambda: mover.arms.data.ctrl[mover.arms.arms["left"].finger_motors[0]] == 0
+    closing = lambda: mover.arms.data.ctrl[mover.arms.arms["left"].finger_motor] == FINGERS_SHUT
     result = mover.move("left", "can", "back_left", when(closing, lambda: mover.env.place("can", AWAY)))
     assert not result.ok
     assert "didn't catch" in result.reason
@@ -245,10 +245,10 @@ def test_notices_a_can_slipping_out(mover):
 
 def test_letting_go_in_mid_air_is_noticed(mover):
     """Nothing is teleported here: the fingers really open and the can really falls."""
-    fingers = mover.arms.arms["left"].finger_motors
+    fingers = mover.arms.arms["left"].finger_motor
 
     def let_go():
-        mover.arms.data.ctrl[fingers] = (0.04, -0.04)
+        mover.arms.data.ctrl[fingers] = FINGERS_OPEN
 
     result = mover.move("left", "can", "back_left", when(carrying(mover), let_go))
     assert not result.ok
@@ -279,7 +279,7 @@ def test_can_moved_after_landing_is_not_called_a_success(mover):
 
 def test_fallen_can_is_refused(mover):
     x, y, _ = START
-    mover.env.sim.data.set_joint_qpos("can_joint", [x, y, L.TABLE_HEIGHT + 0.033, 0.7071, 0.7071, 0, 0])
+    mover.env.set_pose("can", [x, y, L.TABLE_HEIGHT + 0.033, 0.7071, 0.7071, 0, 0])
     for _ in range(25):
         mover.arms.tick()
     result = mover.move("left", "can", "back_left")
@@ -325,3 +325,30 @@ def test_impossible_requests_are_refused_without_touching_the_can(arm, thing, sp
     assert not result.ok
     assert words in result.reason
     assert np.linalg.norm(mover.env.object_pose("can")[0] - (0.36, -0.36, 0.0)) < 0.002
+
+
+def test_hand_stays_level_under_a_heavy_book():
+    """The motors have to allow for the book's weight, or the hand sags and the book lands crooked."""
+    mover = new_mover(("textbook",), can=None)
+    mover.env.place("textbook", START)
+    leans = []
+
+    def on_tick():
+        if mover.holding["left"] and mover.env.object_pose("textbook")[0][2] > 0.05:
+            leans.append(mover.env.object_pose("textbook")[1])
+
+    result = mover.move("left", "textbook", "back_left", on_tick)
+    assert result.ok, result.reason
+    assert np.median(leans) < 0.3
+
+
+def test_closed_fingers_are_not_lowered_onto_a_mug():
+    """Open fingers would pass either side of the mug's rim, but fingers closed on the bottle land on it."""
+    mover = new_mover(("can", "mug", "pill_bottle"), can=None)
+    x, y, _ = L.SPOTS["trash_bin"].position
+    mover.env.place("can", (x, y, 0.006))
+    mover.env.place("mug", (x, y, 0.129))
+    mover.env.place("pill_bottle", (0.30, 0.20, 0.0))
+    result = mover.move("right", "pill_bottle", "trash_bin")
+    assert result.reason == "there is no room left in the trash_bin for the pill_bottle"
+    assert mover.holding["right"] is None

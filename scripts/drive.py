@@ -21,7 +21,7 @@ from pathlib import Path
 from ancilla import layout as L
 from ancilla.arms import Arms, Result
 from ancilla.mover import Mover
-from ancilla.scene import TableScene
+from ancilla.scene import TableScene, hide_collision_shapes
 
 OUTPUTS = Path(__file__).resolve().parent.parent / "outputs"
 SPACE = 32
@@ -118,7 +118,7 @@ def live(mover: Mover) -> None:
     with mujoco.viewer.launch_passive(
         arms.model, arms.data, show_left_ui=False, show_right_ui=False, key_callback=on_key
     ) as viewer:
-        viewer.opt.geomgroup[0] = 0  # hide the plain shapes used only for collisions
+        hide_collision_shapes(viewer.opt)
         viewer.opt.sitegroup[:] = 0
         viewer.cam.lookat[:] = (-0.05, 0, L.TABLE_HEIGHT + 0.1)
         viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 2.2, 180, -30
@@ -187,7 +187,7 @@ if __name__ == "__main__":
     parser.add_argument("--save", action="store_true")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
-    env = TableScene(seed=args.seed, has_offscreen_renderer=args.save)
+    env = TableScene(seed=args.seed)
     env.reset()
     if args.save:
         for name, x, y, turn in (

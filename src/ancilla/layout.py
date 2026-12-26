@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 TABLE_SIZE = (1.0, 1.8, 0.05)  # depth, width, thickness
 TABLE_HEIGHT = 0.8  # table top above the floor
+WALL_X = -TABLE_SIZE[0] / 2  # the wall touches the back edge of the table
 
 # The arms are bolted to the table, one at each end, facing each other.
 ARMS = ("left", "right")

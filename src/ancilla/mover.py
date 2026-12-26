@@ -173,7 +173,8 @@ class Mover:
         """Why an empty hand couldn't put the object on the spot if it held it like this, or None if it could."""
         solver = self.arms.arms[arm].solver
         solver.see(self.arms.data, target=thing)
-        solver.imagine_carrying(thing, OBJECTS[thing].grasp.height, across or 0.0)
+        grasp = OBJECTS[thing].grasp
+        solver.imagine_carrying(thing, grasp.height, grasp.width, across or 0.0)
         try:
             self._goal = self._find_room(arm, thing, spot)
         except NoPath as no_way:
@@ -252,6 +253,7 @@ class Mover:
         if caught:
             self.holding[arm] = thing
             self.arms.arms[arm].solver.carry(thing, self.arms.data)
+            self.arms.hold_up(arm, thing)
         if not closed.ok:
             return closed
         return None if caught else Result(False, f"the {arm} hand closed but didn't catch the {thing}")
@@ -269,7 +271,7 @@ class Mover:
                 self._forget(arm)
 
     def _forget(self, arm: str) -> None:
-        self.holding[arm] = None
+        self.holding[arm] = self.arms.arms[arm].load = None
         self.arms.arms[arm].solver.let_go()
 
     # --- putting down ---------------------------------------------------------------------------

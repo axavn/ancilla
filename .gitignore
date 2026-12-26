@@ -10,3 +10,4 @@ wheels/
 .venv
 outputs/
 MUJOCO_LOG.TXT
+robot/
