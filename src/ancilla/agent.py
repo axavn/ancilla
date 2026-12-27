@@ -1,0 +1,197 @@
+"""The language model that decides what goes where.
+
+It gets two tools, `look` and `move`, and nothing else: no files, no web, none of the owner's connected apps. So it
+can't read the answer key that it is graded with, and it can only change the desk through checks it can't skip.
+"""
+
+import asyncio
+import os
+import tempfile
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Self
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    ResultMessage,
+    SystemMessage,
+    create_sdk_mcp_server,
+    tool,
+)
+
+from . import layout as L
+from .desk import Desk, Outcome, in_words, spots_in_words
+
+MODEL = "claude-opus-5-6"
+MOST_TURNS = 40  # a full desk takes about ten; this only ends a run that is going round in circles
+
+PROMPT = f"""\
+You organize the desk of the person who is talking to you. You decide which object goes to which spot, and two robot
+arms carry it out. The person sits at the front of the desk, facing a wall at the back.
+
+The spots:
+{spots_in_words()}
+
+How to decide:
+- Start by looking. Then work out what the person is about to do, and what they need for it, from what they said.
+- In front of them goes what they are about to use, beside them what people normally keep at hand while doing that,
+  and at the back everything else. If you can only guess that they might want something, it goes at the back. Move
+  what is in the way, and leave what is already fine where it is.
+- Go by what each object is and the state it is in, not only by its name.
+- Throw something away only if it is clearly rubbish, and put only used dishes in the tub.
+- The arms set things down properly: in front and beside the person, books lie flat, ready to read, and everything
+  faces them. At the back, books stand up. Something loose may be on its edge or face the wrong way, so if it is
+  going to be used, have it moved to a spot, even if it is already close by.
+- A thing that leaves its usual place can't be put back there yet, only on a spot. Move it if it is needed.
+- If what they want is so unclear that you would be guessing, ask one short question and move nothing until they
+  answer. If you can make a sensible choice, make it.
+
+How to work:
+- Plan all the moves first, so that no two things need the same spot. Empty a spot before you fill it.
+- A move can fail, and you are told why. Use the reason: move what is in the way, choose another spot, or try once
+  more if something slipped. Don't repeat a move that was refused while nothing has changed. After three failures
+  with the same object, leave it.
+- If you are told that the arms were stopped, stop too and wait for the person.
+- When you are done, say in one to three plain sentences what you did and what you couldn't do. Say that something
+  was moved only if the arms confirmed it. Call spots by where they are, not by their names in the list."""
+
+
+@dataclass(frozen=True)
+class Move:
+    thing: str
+    spot: str
+    outcome: Outcome
+
+
+@dataclass
+class Reply:
+    """What the agent said after one message from the person, and what it did."""
+
+    text: str = ""
+    moves: list[Move] = field(default_factory=list)
+    problem: str | None = None  # why it was cut short, if it was
+    seconds: float = 0.0
+
+
+class Agent:
+    """One conversation about one desk. Use it as `async with Agent(desk) as agent: await agent.say(...)`."""
+
+    def __init__(self, desk: Desk, model: str = MODEL, on_move: Callable[[Move], None] | None = None):
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            raise RuntimeError(
+                "ANTHROPIC_API_KEY is set, so this would bill that key instead of using your Claude plan. Unset it first"
+            )
+        self.desk, self.on_move, self.moves = desk, on_move, []
+        self.busy, self._stops = (
+            False,
+            0,
+        )  # stops are counted, so that a quick resume can't revive an old move
+        # One thread for everything the desk does: moves wait for each other, and Stop still gets through.
+        self._hands = ThreadPoolExecutor(1)
+        self._folder = tempfile.TemporaryDirectory(prefix="ancilla-", ignore_cleanup_errors=True)
+        self._client = ClaudeSDKClient(self.options(model))
+
+    def options(self, model: str) -> ClaudeAgentOptions:
+        tools = self.tools()
+        return ClaudeAgentOptions(
+            model=model,
+            system_prompt=PROMPT,
+            tools=[],  # none of Claude Code's own tools
+            mcp_servers={"desk": create_sdk_mcp_server("desk", tools=tools)},
+            strict_mcp_config=True,  # none of the owner's connected apps
+            allowed_tools=[f"mcp__desk__{t.name}" for t in tools],
+            permission_mode="dontAsk",  # anything else is refused without asking
+            setting_sources=[],  # don't read CLAUDE.md: it describes the grading
+            cwd=self._folder.name,  # an empty folder, for the same reason
+            max_turns=MOST_TURNS,
+        )
+
+    def tools(self) -> list:
+        @tool("look", "See every object on the desk: what it is, the state it is in and where it is.", {})
+        async def look(_):
+            return self._say(in_words(await self._do(self.desk.look)))
+
+        @tool(
+            "move",
+            "Have the arms move one object to one spot. It takes them a while. You are told whether it worked, and "
+            "if not, why.",
+            {
+                "type": "object",
+                "properties": {
+                    "object": {"type": "string", "description": "its name, as `look` gives it"},
+                    "spot": {"type": "string", "enum": list(L.SPOTS)},
+                },
+                "required": ["object", "spot"],
+            },
+        )
+        async def move(asked):
+            thing, spot = asked["object"], asked["spot"]
+            outcome = await self._do(self._put, thing, spot, self._stops)
+            done = Move(thing, spot, outcome)
+            self.moves.append(done)
+            if self.on_move:
+                self.on_move(done)
+            return self._say(f"{'Done' if outcome.ok else 'Not done'}: {outcome.reason}.")
+
+        return [look, move]
+
+    def _put(self, thing: str, spot: str, stops: int) -> Outcome:
+        if stops != self._stops:  # asked for before a stop, but only getting its turn now
+            return Outcome(False, "stopped before this move began")
+        return self.desk.put(thing, spot)
+
+    @staticmethod
+    def _say(text: str) -> dict:
+        return {"content": [{"type": "text", "text": text}]}
+
+    async def _do(self, command, *args):
+        return await asyncio.get_running_loop().run_in_executor(self._hands, command, *args)
+
+    async def __aenter__(self) -> Self:
+        await self._client.connect()
+        return self
+
+    async def __aexit__(self, *_) -> None:
+        await self._client.disconnect()
+        self._hands.shutdown()
+        self._folder.cleanup()
+
+    async def say(self, words: str) -> Reply:
+        """Pass on what the person said, and wait until the agent has finished acting on it."""
+        self.moves, reply, stops = [], Reply(), self._stops
+        self.busy = True
+        try:
+            await self._listen(words, reply)
+        finally:
+            self.busy = False
+        if stops != self._stops:
+            reply.problem = "stopped"
+        reply.moves = self.moves
+        return reply
+
+    async def _listen(self, words: str, reply: Reply) -> None:
+        await self._client.query(words)
+        async for message in self._client.receive_response():
+            if isinstance(message, SystemMessage) and message.subtype == "init":
+                self._check_tools(message.data.get("tools", []))
+            elif isinstance(message, AssistantMessage) and message.error:
+                reply.problem = message.error
+            elif isinstance(message, ResultMessage):
+                reply.text, reply.seconds = message.result or "", message.duration_ms / 1000
+                if message.is_error or message.subtype != "success":
+                    reply.problem = reply.problem or message.subtype
+
+    def _check_tools(self, names: list[str]) -> None:
+        extra = [name for name in names if not name.startswith("mcp__desk__")]
+        if extra:
+            raise RuntimeError(f"the agent was given tools it must not have: {', '.join(extra)}")
+
+    async def stop(self) -> None:
+        """Freeze the arms first, without asking the agent anything. Then cut the agent off."""
+        self._stops += 1
+        self.desk.stop()
+        if self.busy:
+            await self._client.interrupt()
