@@ -26,7 +26,7 @@ def to_pixel(model, camera: str, point, width: int, height: int) -> tuple[float,
 
 def main() -> None:
     OUTPUTS.mkdir(exist_ok=True)
-    env = TableScene(objects=(), seed=0)
+    env = TableScene(tuple(L.HOMES), seed=0)
     env.reset()
     model, data = env.mj
 

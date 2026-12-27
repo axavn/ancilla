@@ -1,4 +1,12 @@
-"""Step 1: can each arm reach the places it needs to?   uv run python scripts/check_reach.py"""
+"""Can the arms get to everything they need to?
+
+uv run python scripts/check_reach.py            step 1: each arm to its spots, on a bare desk (about a minute)
+uv run python scripts/check_reach.py --desk     step 4: a hand to every object on 24 lived-in desks (a minute)
+
+--desk only asks whether a hand can come straight down on an object without touching anything else, not whether
+it can hold it. The fingers go either side of the thin way through, near the top. The bowl and the napkins are too
+wide for that, so there the open hand only has to get just above them.
+"""
 
 import sys
 import time
@@ -30,18 +38,96 @@ def _spare(job: tuple[str, L.Spot]) -> float | None:
     return float(np.degrees(min(pose.margin for pose in found))) if found else None
 
 
-def main() -> int:
+def _reach_switch() -> bool:
+    _get_ready()
+    x, y, top = L.LAMP_SWITCH
+    return _spare(("left", L.Spot("", (x, y, top), (), ""))) is not None
+
+
+TOO_WIDE = ("bowl", "napkins")
+DESKS = 24
+
+
+def _hand_to_everything(seed: int | None) -> dict[str, dict[str, str | None]]:
+    """For each object on one lived-in desk: why each arm can't get to it, or None if it can.
+
+    Without a seed, only the things that have a home are out.
+    """
+    from ancilla.arms import Arms
     from ancilla.objects import OBJECTS
-    from ancilla.scene import random_start
+    from ancilla.paths import NoPath
+    from ancilla.scene import TableScene
+
+    env = TableScene(tuple(L.HOMES) if seed is None else None, seed=seed)
+    arms, answers = Arms(env), {}
+    for name in env.object_names:
+        kind, turn, answers[name] = OBJECTS[name], env.object_turn(name), {}
+        place = env.object_pose(name)[0]
+        height = kind.height + 0.01 if name in TOO_WIDE else max(kind.height - 0.02, 0.008)
+        is_round = name in TOO_WIDE or kind.radius - kind.core < 0.002
+        closing = None if is_round else (float(np.pi / 2 + turn),)  # every object is thinnest across its y
+        for side in sorted(L.ARMS, key=lambda side: abs(L.ARM_BASE[side][1] - place[1])):
+            arm = arms.arms[side]
+            arm.solver.see(env.mj[1], target=name)
+            try:
+                arm.planner.way_down(place, f"the {name}", height, closing=closing)
+            except NoPath as no_way:
+                answers[name][side] = str(no_way)
+                continue
+            answers[name][side] = None
+            break  # one arm is enough
+    return answers
+
+
+def check_desks() -> int:
+    from collections import Counter
+
+    started = time.time()
+    with ProcessPoolExecutor(WORKERS) as pool:
+        tidy, *desks = pool.map(_hand_to_everything, [None, *range(DESKS)])
+    out, reached, never, crowded = Counter(), Counter(), [], Counter()
+    for seed, desk in enumerate(desks):
+        for name, why in desk.items():
+            out[name] += 1
+            if None in why.values():
+                reached[name] += 1
+            elif any("because of" in reason for reason in why.values()):
+                crowded[next(r for r in why.values() if "because of" in r)] += 1
+            else:
+                never.append(f"desk {seed}: {'; '.join(why.values())}")
+    print(f"a hand could get to each object, on {DESKS} random lived-in desks")
+    for name in sorted(out, key=lambda n: (n not in L.HOMES, n)):
+        print(f"  {name:14}{reached[name]:3} of {out[name]:2}{'   (has a home)' if name in L.HOMES else ''}")
+    print(f"blocked by a neighbour: {crowded.total()} of {out.total()}")
+    for reason, count in crowded.most_common():
+        print(f"  {count} x {reason}")
+    print(f"out of reach whatever is around it: {len(never)}")
+    for line in never:
+        print(f"  {line}")
+    in_the_way = [name for name, why in tidy.items() if None not in why.values()]
+    print(f"with nothing loose about, things in their homes that can't be reached: {in_the_way or 'none'}")
+    ok = not in_the_way and not never
+    print(f"took {time.time() - started:.0f} s")
+    print("STEP 4 OK" if ok else "STEP 4 NOT OK")
+    return 0 if ok else 1
+
+
+def main() -> int:
+    from ancilla.scene import lived_in_desk, random_start
 
     started, failures = time.time(), []
     spots = list(L.SPOTS.values())
     xs, ys = np.linspace(*L.START_AREA[0], 5), np.linspace(*L.START_AREA[1], 11)
     grid = [L.Spot("", (x, y, 0.0), (), "") for x in xs for y in ys]
+
+    def desk(seed: int) -> dict:
+        rng = np.random.default_rng(seed)
+        return random_start(lived_in_desk(rng), rng)
+
     starts = [
         L.Spot(f"{name} (start {seed})", (x, y, 0.0), (), "")
         for seed in range(10)
-        for name, (x, y, _) in random_start(tuple(OBJECTS), np.random.default_rng(seed)).items()
+        for name, (x, y, _) in desk(seed).items()
     ]
     jobs = [(arm, spot) for spot in spots + grid + starts for arm in L.ARMS]
     with ProcessPoolExecutor(WORKERS, initializer=_get_ready) as pool:
@@ -58,6 +144,11 @@ def main() -> int:
             if needed and room is None:
                 failures.append(f"{arm} arm to {spot.name}")
         print(row)
+
+    switch = _reach_switch()
+    print(f"\nlamp switch: {'the left arm can reach it' if switch else 'OUT OF REACH'}")
+    if not switch:
+        failures.append("the lamp switch")
 
     print("\nPicking up from the table, seen from above with the user at the bottom")
     print("B = both arms, L or R = one arm, . = neither, brackets = objects never start here")
@@ -84,4 +175,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(check_desks() if "--desk" in sys.argv[1:] else main())

@@ -24,15 +24,16 @@ import mujoco
 import numpy as np
 
 from ancilla import layout as L
+from ancilla.grips import grips
 from ancilla.mover import ON_SPOT, UPRIGHT, Mover
-from ancilla.objects import OBJECTS
+from ancilla.objects import FIRST_FIVE, OBJECTS, rest_at
 from ancilla.scene import TableScene, random_start
 
 WORKERS = 6
 DISTURBED = 0.01  # another object that moves this far was bumped
 ROOM = 0.01  # with this much space to spare around it, a spot has no excuse for being refused
 FAR = 0.15  # beyond this much past the middle, the arm on the other side can't pick things up
-KNOWN = tuple(name for name, kind in OBJECTS.items() if kind.grasp)
+KNOWN = tuple(name for name in FIRST_FIVE if grips(name))  # check_grips.py does the rest
 
 
 @cache
@@ -58,7 +59,8 @@ def makes_sense(thing: str, spot: str) -> bool:
 
 def space_at(spot: str, thing: str, start: dict) -> float:
     """Table left between the object, if it stood on the spot, and its nearest neighbour. Below 0: overlap."""
-    x, y, _ = L.PLACES[spot].position
+    lying = rest_at(thing, spot) is OBJECTS[thing].lies and not L.PLACES[spot].is_container
+    x, y, _ = L.release_points(spot, lying=True)[0] if lying else L.PLACES[spot].position
     return min(
         (
             np.hypot(ox - x, oy - y) - OBJECTS[other].radius - OBJECTS[thing].radius
@@ -69,10 +71,22 @@ def space_at(spot: str, thing: str, start: dict) -> float:
     )
 
 
+def judge(env: TableScene, thing: str, spot: str) -> tuple[bool, float, float]:
+    """Is it really there, how far off, and how many degrees it is turned from the ideal."""
+    rest = rest_at(thing, spot)
+    lying = rest is not None and rest is OBJECTS[thing].lies
+    error = L.off_by(spot, env.middle(thing), OBJECTS[thing].radius, lying)
+    if rest is None:
+        return L.is_inside(spot, env.object_pose(thing)[0]), error, 0.0
+    lean, turned = rest.misses(env.rotation(thing))
+    on_it = max(error, abs(env.bottom(thing))) < ON_SPOT
+    return bool(on_it and lean < UPRIGHT and turned <= rest.within), error, turned
+
+
 def attempt(job) -> dict:
     """With an arm, that arm does it. Without one, the object starts on the far side and the arms sort it out."""
     thing, arm, spot, seed, crowded = job
-    env = fresh_table(tuple(OBJECTS) if crowded else (thing,))
+    env = fresh_table(FIRST_FIVE if crowded else (thing,))
     goal, rng = np.array(L.SPOTS[spot].position), np.random.default_rng(seed)
     while True:
         start = random_start(env.object_names, rng)
@@ -91,11 +105,8 @@ def attempt(job) -> dict:
 
     for _ in range(50):
         mover.arms.tick()
-    position, lean = env.object_pose(thing)
-    if L.SPOTS[spot].is_container:
-        there = L.is_inside(spot, position)
-    else:
-        there = np.linalg.norm(position - goal) < ON_SPOT and lean < UPRIGHT
+    position = env.object_pose(thing)[0]
+    there, error, turned = judge(env, thing, spot)
     bumped = [
         name
         for name, old in before.items()
@@ -110,7 +121,8 @@ def attempt(job) -> dict:
         "said": result.ok,
         "there": bool(there),
         "reason": result.reason,
-        "error": float(np.linalg.norm((position - goal)[:2])),
+        "error": error,
+        "turned": turned,
         "seconds": result.seconds,
         "space": float(
             min(
@@ -141,6 +153,10 @@ def report(title: str, runs: list[dict]) -> None:
     print(f"\n{title}: {len(good)} of {len(runs) - len(blocked)} worked where the spot was free")
     if set_down:
         print(f"  distance from the spot: {np.median(set_down):.1f} mm typical, {max(set_down):.1f} mm worst")
+        turned = [run["turned"] for run in good if not L.SPOTS[run["spot"]].is_container]
+        print(
+            f"  turned away from the ideal: {np.median(turned):.0f} degrees typical, {max(turned):.0f} worst"
+        )
     if seconds:
         print(f"  time: {np.median(seconds):.0f} s typical, {max(seconds):.0f} s worst")
     if blocked:
@@ -171,8 +187,13 @@ def main() -> int:
         pairs = [(None, spot.name) for spot in L.SPOTS.values() if len(spot.arms) == 1]
     else:
         pairs = [(arm, spot.name) for spot in L.SPOTS.values() for arm in spot.arms]
+
+    def worker(thing: str, arm: str | None, spot: str) -> str | None:
+        """Only the right arm can lay a book down in the centre, so the left one has to pass it across."""
+        return None if OBJECTS[thing].lies and (arm, spot) == ("left", "table_centre") else arm
+
     jobs = [
-        (thing, arm, spot, 100 * i + k, crowded)
+        (thing, worker(thing, arm, spot), spot, 100 * i + k, crowded)
         for crowded in (False, True)
         for thing in things
         for i, (arm, spot) in enumerate(pairs)

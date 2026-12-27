@@ -6,16 +6,16 @@ import pytest
 
 from ancilla import layout as L
 from ancilla.arms import Arms
-from ancilla.objects import OBJECTS
+from ancilla.objects import FIRST_FIVE, OBJECTS
 from ancilla.reach import ANGLE_TOLERANCE, POSITION_TOLERANCE, ArmSolver, hand_pointing, reach_spot
-from ancilla.scene import HOME, TableScene, random_start
+from ancilla.scene import HOME, LOOSE, TableScene, lived_in_desk, random_start
 
 GRIPPER_OPENING = 0.08
 
 
 @pytest.fixture(scope="module")
 def env():
-    scene = TableScene(seed=0)
+    scene = TableScene(FIRST_FIVE, seed=0)
     scene.reset()
     return scene
 
@@ -26,18 +26,47 @@ def solvers(env):
     return {arm: ArmSolver(model, arm) for arm in L.ARMS}
 
 
-def test_objects_stand_still(env):
+def test_every_object_is_somewhere():
+    assert set(LOOSE) | set(L.HOMES) == set(OBJECTS) and not set(LOOSE) & set(L.HOMES)
+    desk = lived_in_desk(np.random.default_rng(0))
+    assert set(L.HOMES) < set(desk) and len(desk) == len(L.HOMES) + 7
+
+
+# Together these four hold every object there is, a few loose ones at a time.
+@pytest.mark.parametrize("loose", [FIRST_FIVE, *(LOOSE[i::3] for i in range(3))], ids=lambda names: names[0])
+def test_objects_stand_still(loose):
     """Left alone for 2 seconds, nothing tips, slides, sinks or jumps."""
-    for _ in range(3):
+    env = TableScene((*loose, *L.HOMES), seed=0)
+    for _ in range(2):
         env.reset()
         arms = Arms(env)  # they hold themselves up while time passes
-        before = {name: env.object_pose(name)[0].copy() for name in OBJECTS}
+        before = {name: env.object_pose(name)[0].copy() for name in env.object_names}
         for _ in range(100):
             arms.tick()
-        for name in OBJECTS:
+        for name in env.object_names:
             position, lean = env.object_pose(name)
             assert lean < 1, f"{name} leans {lean:.1f} degrees"
             assert np.linalg.norm(position - before[name]) < 0.004, f"{name} moved"
+
+
+@pytest.mark.parametrize("name", OBJECTS)
+def test_every_object_says_how_it_should_sit(name):
+    """Its two directions are at right angles, and the pose they describe passes its own check, but only that one."""
+    for rest in filter(None, (OBJECTS[name].stands, OBJECTS[name].lies)):
+        assert rest.misses(rest.rotation()) == pytest.approx((0, 0), abs=1e-6)
+        if rest.away:
+            assert np.dot(rest.up, rest.away) == 0
+            for turn in rest.headings:
+                assert rest.misses(rest.rotation(turn))[1] < rest.within
+            for turn in (-60, 60):  # further off than any object allows
+                assert rest.misses(rest.rotation(np.radians(turn)))[1] > rest.within
+
+
+def test_things_with_a_home_face_the_right_way_there():
+    env = TableScene(seed=0)
+    for name in L.HOMES:
+        lean, turned = OBJECTS[name].stands.misses(env.rotation(name))
+        assert lean < 1 and turned < 1, name
 
 
 def test_too_far_only_rules_out_the_impossible(solvers):
@@ -60,6 +89,29 @@ def test_placing_an_object_updates_its_pose_at_once(env):
     env.place("textbook", (0.3, -0.2, 0.0), 0.7)
     assert np.allclose(env.object_pose("textbook")[0], (0.3, -0.2, 0.0))
     assert np.isclose(env.object_turn("textbook"), 0.7)
+
+
+@pytest.mark.parametrize("name", OBJECTS)
+def test_sizes_are_what_they_say(name):
+    """The size written down for each object is used to place things, so it has to match the real shape."""
+    env = TableScene((name,), seed=0)
+    model, data = env.mj
+    env.place(name, (0, 0, 0))
+    body, corners = model.body(name).id, []
+    for g in range(model.ngeom):
+        if model.geom_bodyid[g] == body and model.geom_contype[g]:
+            unit = np.array([(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])
+            if model.geom_type[g] == mujoco.mjtGeom.mjGEOM_CYLINDER:  # round, so its box has no real corners
+                angles = np.linspace(0, 2 * np.pi, 32)
+                unit = np.array([(np.cos(a), np.sin(a), z) for a in angles for z in (-1, 1)])
+            box = model.geom_aabb[g]
+            local = (box[:3] + unit * box[3:]) @ data.geom_xmat[g].reshape(3, 3).T
+            corners.append(data.geom_xpos[g] + local - (0, 0, L.TABLE_HEIGHT))
+    corners, kind = np.concatenate(corners), OBJECTS[name]
+    assert np.hypot(*corners[:, :2].T).max() < kind.radius + 0.002
+    assert abs(corners[:, 2].min()) < 0.001
+    assert abs(corners[:, 2].max() - kind.height) < 0.008
+    assert 0.01 < model.body_mass[body] < 1.0
 
 
 def test_hollow_things_are_hollow(env):
@@ -86,10 +138,13 @@ def test_hollow_things_are_hollow(env):
 
 def test_random_starts_do_not_overlap_and_repeat():
     for seed in range(50):
-        placed = random_start(tuple(OBJECTS), np.random.default_rng(seed))
-        assert placed == random_start(tuple(OBJECTS), np.random.default_rng(seed))
+        desk = lived_in_desk(np.random.default_rng(seed))
+        placed = random_start(desk, np.random.default_rng(seed))
+        assert placed == random_start(desk, np.random.default_rng(seed))
+        assert set(placed) == set(desk) - set(L.HOMES)
         names = list(placed)
-        for name, (x, _, _) in placed.items():
+        for name, (x, y, _) in placed.items():
+            assert all(place.distance(x, y) > OBJECTS[name].radius for place in L.TAKEN)
             assert x - OBJECTS[name].radius > L.CONTAINERS_FRONT, f"{name} starts against the tub or bin"
         for i, a in enumerate(names):
             for b in names[i + 1 :]:

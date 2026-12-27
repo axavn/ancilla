@@ -5,6 +5,8 @@ import pytest
 
 from ancilla import layout as L
 from ancilla.mover import ON_SPOT, Mover
+from ancilla.objects import OBJECTS, rest_at
+from ancilla.paths import NoPath
 from ancilla.reach import hand_down
 from ancilla.scene import FINGERS_OPEN, FINGERS_SHUT, TableScene
 
@@ -51,9 +53,43 @@ def test_can_ends_up_where_asked(mover, spot):
     if spot == "dish_tub":
         assert L.is_inside(spot, position)
     else:
-        assert np.linalg.norm(position - L.SPOTS[spot].position) < ON_SPOT
+        assert L.off_by(spot, position, OBJECTS["can"].radius) < ON_SPOT and abs(position[2]) < 0.005
         assert lean < 1
     assert mover.holding["left"] is None
+
+
+@pytest.mark.parametrize(
+    ("thing", "container"),
+    [("gum", "trash_bin"), ("eraser", "trash_bin"), ("chip_bag", "trash_bin"), ("utensil_cup", "dish_tub")],
+)
+def test_flat_and_tall_things_can_be_thrown_away_or_washed_up(thing, container):
+    mover = new_mover((thing,), can=None)
+    if thing not in L.HOMES:
+        mover.env.place(thing, (0.33, 0.33, 0.0), 0.4)
+    result = mover.put(thing, container)
+    assert result.ok, result.reason
+    assert L.is_inside(container, mover.env.object_pose(thing)[0])
+
+
+def test_two_small_things_share_a_spot():
+    """And a third is refused with a reason, rather than squeezed in or put on top."""
+    mover = new_mover(("can", "pill_bottle", "mug"))
+    mover.env.place("pill_bottle", (0.20, -0.05, 0.0))
+    mover.env.place("mug", (0.38, 0.0, 0.0))
+    for thing in ("can", "pill_bottle"):
+        result = mover.put(thing, "back_left")
+        assert result.ok, result.reason
+    places = [mover.env.object_pose(thing)[0] for thing in ("can", "pill_bottle")]
+    assert np.linalg.norm(places[0] - places[1]) > 0.12
+    refused = mover.move("left", "mug", "back_left")
+    assert not refused.ok and "back_left" in refused.reason
+    assert np.allclose(mover.env.object_pose("mug")[0][:2], (0.38, 0.0), atol=0.002)
+
+
+@pytest.mark.parametrize("thing", L.FIXED)
+def test_fixed_things_are_refused(mover, thing):
+    result = mover.put(thing, "back_left")
+    assert not result.ok and "fixed" in result.reason
 
 
 @pytest.mark.parametrize("closing", np.radians([0, 30, 90, 200]))
@@ -76,10 +112,159 @@ def test_grip_turns_with_the_object(thing, sideways, turn):
             hand = mover.arms.data.site_xmat[mover.arms.arms["left"].solver.site].reshape(3, 3)
             grips.append(mover.arms.data.body(thing).xmat.reshape(3, 3).T @ hand[:, 0])
 
-    result = mover.move("left", thing, "table_centre", look)
+    result = mover.move("left", thing, "back_left", look)
     assert result.ok, result.reason
     assert np.degrees(np.arccos(min(abs(grips[0][1]), 1))) < sideways  # angle from the object's own y axis
     assert mover.env.object_pose(thing)[1] < 1
+
+
+@pytest.mark.parametrize("turn", [0.4, 2.0, -1.2])
+@pytest.mark.parametrize("spot", ["table_left", "table_centre", "right_side"])
+def test_a_book_is_laid_flat_and_ready_to_read(spot, turn):
+    mover = new_mover(("textbook",), can=None)
+    mover.env.place("textbook", START, turn)
+    result = mover.put("textbook", spot)
+    assert result.ok, result.reason
+    for _ in range(50):
+        mover.arms.tick()
+    front, top = mover.env.rotation("textbook") @ (0, -1, 0), mover.env.rotation("textbook") @ (-1, 0, 0)
+    assert front[2] > 0.999  # the front cover is up...
+    assert top[0] < -0.94  # ...and the top of it points away from the user
+    assert L.off_by(spot, mover.env.middle("textbook"), lying=True) < ON_SPOT
+
+
+def test_a_book_put_away_stands_up_and_shows_a_cover():
+    mover = new_mover(("textbook",), can=None)
+    mover.env.place("textbook", START, 0.3)
+    result = mover.put("textbook", "back_left")
+    assert result.ok, result.reason
+    assert mover.env.object_pose("textbook")[1] < 1
+    assert abs(mover.env.rotation("textbook")[0, 1]) > 0.94  # its thickness runs towards the wall
+
+
+def test_no_room_to_lay_a_book_flat_names_what_is_in_the_way():
+    """A can just past the spot leaves room for a standing book, but not for one lying down."""
+    x, y, _ = L.release_points("table_left", lying=True)[0]
+    mover = new_mover(("can", "textbook"), can=(x + 0.02, y + 0.06, 0.0))
+    mover.env.place("textbook", (0.30, 0.05, 0.0), 0.3)
+    result = mover.put("textbook", "table_left")
+    assert not result.ok and "because of the can" in result.reason
+    assert np.allclose(mover.env.object_pose("textbook")[0][:2], (0.30, 0.05), atol=0.002)
+
+
+def lying(thing, spot, askew=0.0):
+    """A table with one object lying ready for use on a spot, turned a little if asked."""
+    mover = new_mover((thing,), can=None)
+    x, y, _ = L.release_points(spot, OBJECTS[thing].radius, True)[0]
+    mover.env.lay(thing, (x, y, 0.001), OBJECTS[thing].lies)
+    if askew:
+        qpos, c, s = mover.env.data.joint(f"{thing}_joint").qpos.copy(), np.cos(askew / 2), np.sin(askew / 2)
+        w, i, j, k = qpos[3:]
+        mover.env.set_pose(thing, [*qpos[:3], c * w - s * k, c * i - s * j, c * j + s * i, c * k + s * w])
+    return mover
+
+
+@pytest.mark.parametrize(
+    ("thing", "lies_on", "spot"),
+    [
+        ("textbook", "table_centre", "back_right"),
+        ("novel", "left_side", "back_left_corner"),
+        ("notebook", "right_side", "table_left"),
+    ],
+)
+def test_a_book_lying_flat_is_stood_up_and_put_away(thing, lies_on, spot):
+    mover = lying(thing, lies_on, askew=0.12)
+    result = mover.put(thing, spot)
+    assert result.ok, result.reason
+    assert mover._check(thing, spot).ok
+    assert mover.holding == {"left": None, "right": None}
+
+
+def test_a_book_can_be_set_out_and_cleared_away_again():
+    mover = new_mover(("textbook",), can=None)
+    mover.env.place("textbook", START, 0.4)
+    for spot in ("table_centre", "back_right"):
+        result = mover.put("textbook", spot)
+        assert result.ok, result.reason
+
+
+def test_a_book_may_stand_on_either_long_edge():
+    mover = new_mover(("textbook",), can=None)
+    mover.env.place("textbook", START, 0.0)
+    height = OBJECTS["textbook"].height
+    mover.env.set_pose("textbook", [START[0], START[1], L.TABLE_HEIGHT + height + 0.001, 0, 1, 0, 0])
+    assert mover._standing("textbook") and not mover._lying("textbook")
+    result = mover.put("textbook", "left_side")
+    assert result.ok, result.reason
+
+
+@pytest.mark.parametrize(
+    ("thing", "askew", "reason"),
+    [("ipad", 0.0, "too thin to stand up"), ("textbook", 0.7, "turned 40 degrees")],
+)
+def test_some_flat_things_are_refused_before_anything_moves(thing, askew, reason):
+    mover = lying(thing, "table_left", askew)
+    before = mover.env.object_pose(thing)[0].copy()
+    result = mover.put(thing, "back_left")
+    assert not result.ok and reason in result.reason
+    assert np.allclose(mover.env.object_pose(thing)[0], before, atol=0.002)
+
+
+def test_a_flat_book_is_not_pushed_into_something():
+    mover = new_mover(("textbook", "can"), can=None)
+    mover.env.lay("textbook", (0.25, -0.22, 0.001), OBJECTS["textbook"].lies)
+    mover.env.place("can", (0.43, -0.22, 0.001))
+    result = mover.put("textbook", "back_left")
+    assert not result.ok and "can't be slid to the edge of the table because of the can" in result.reason
+    assert np.allclose(mover.env.object_pose("can")[0][:2], (0.43, -0.22), atol=0.002)
+
+
+@pytest.mark.parametrize("turn", [0.2, 1.7, 3.0, -1.4])
+def test_the_mug_ends_with_its_handle_to_the_right(turn):
+    mover = new_mover(("mug",), can=None)
+    mover.env.place("mug", START, turn)
+    result = mover.put("mug", "left_side")
+    assert result.ok, result.reason
+    assert mover.env.rotation("mug")[1, 0] > np.cos(np.radians(50))
+
+
+@pytest.mark.parametrize("spot", ["right_side", "table_centre"])
+def test_things_are_put_down_straight_when_they_can_be(spot):
+    """Within the limits isn't good enough if straight is just as possible."""
+    mover = new_mover(("mouse",), can=None)
+    mover.env.place("mouse", (0.33, 0.33, 0.0), 2.0)
+    result = mover.put("mouse", spot)
+    assert result.ok, result.reason
+    assert rest_at("mouse", spot).misses(mover.env.rotation("mouse"))[1] < 4
+
+
+def test_something_on_its_spot_but_facing_the_wrong_way_is_put_right():
+    mover = new_mover(("mug",), can=None)
+    mover.env.place("mug", (*L.release_points("left_side", OBJECTS["mug"].radius)[1][:2], 0.0), -np.pi / 2)
+    assert "turned 180 degrees the wrong way" in mover._check("mug", "left_side").reason
+    result = mover.put("mug", "left_side")
+    assert result.ok and "already" not in result.reason
+    assert mover._check("mug", "left_side").ok
+
+
+def test_turning_after_landing_is_not_called_a_success():
+    mover = new_mover(("mug",), can=None)
+    mover.env.place("mug", START)
+    here = lambda: mover.env.object_pose("mug")[0]
+    let_go = lambda: here()[0] < -0.2 and here()[2] < 0.01 and not mover.holding["left"]
+    result = mover.move(
+        "left", "mug", "back_left", when(let_go, lambda: mover.env.place("mug", here().copy(), -np.pi / 2))
+    )
+    assert not result.ok
+    assert "the wrong way" in result.reason
+
+
+def test_how_things_should_sit_depends_on_the_spot():
+    assert rest_at("textbook", "table_centre") is OBJECTS["textbook"].lies
+    assert rest_at("textbook", "back_right") == OBJECTS["textbook"].stands
+    assert rest_at("textbook", "back_left_corner").angled == 30  # turned towards the chair
+    assert rest_at("mug", "dish_tub") is None
+    assert rest_at("mug", "middle").away is None  # nobody looks at things that are being passed across
 
 
 @pytest.mark.parametrize("spot", ["dish_tub", "trash_bin"])
@@ -289,10 +474,21 @@ def test_fallen_can_is_refused(mover):
 
 def test_taken_spot_is_refused():
     mover = new_mover(("can", "mug"))
-    mover.env.place("mug", L.SPOTS["back_left"].position)
-    result = mover.move("left", "can", "back_left")
+    mover.env.place("mug", L.SPOTS["table_left"].position)
+    result = mover.move("left", "can", "table_left")
     assert not result.ok
-    assert result.reason == "back_left is already taken by the mug"
+    assert result.reason == "table_left is already taken by the mug"
+
+
+def test_an_arm_never_picks_up_what_it_cannot_carry_across(monkeypatch):
+    """The way across is planned before the hand touches anything, so it can't get stuck holding the object."""
+    mover = new_mover()
+    monkeypatch.setattr(Mover, "_way_across", lambda *_: (_ for _ in ()).throw(NoPath("no way across")))
+    result = mover.move("left", "can", "back_left")
+    assert not result.ok and result.reason == "no way across"
+    assert mover.holding["left"] is None and np.allclose(
+        mover.env.object_pose("can")[0][:2], START[:2], atol=1e-3
+    )
 
 
 def test_neighbour_in_the_way_is_named():
@@ -328,18 +524,19 @@ def test_impossible_requests_are_refused_without_touching_the_can(arm, thing, sp
 
 
 def test_hand_stays_level_under_a_heavy_book():
-    """The motors have to allow for the book's weight, or the hand sags and the book lands crooked."""
+    """The motors have to allow for the book's weight, or the hand sags and the book lands crooked.
+
+    Measured with the arm stopped: while it swings across, the hand tilts a little on purpose.
+    """
     mover = new_mover(("textbook",), can=None)
     mover.env.place("textbook", START)
-    leans = []
-
-    def on_tick():
-        if mover.holding["left"] and mover.env.object_pose("textbook")[0][2] > 0.05:
-            leans.append(mover.env.object_pose("textbook")[1])
-
-    result = mover.move("left", "textbook", "back_left", on_tick)
-    assert result.ok, result.reason
-    assert np.median(leans) < 0.3
+    lifted = lambda: mover.holding["left"] and mover.env.object_pose("textbook")[0][2] > 0.15
+    mover.move("left", "textbook", "back_left", when(lifted, mover.arms.stop))
+    for _ in range(50):
+        mover.arms.tick()
+    assert mover.holding["left"] == "textbook"
+    hand = mover.arms.data.site_xmat[mover.arms.arms["left"].solver.site].reshape(3, 3)
+    assert np.degrees(np.arccos(min(-hand[2, 2], 1))) < 0.3
 
 
 def test_closed_fingers_are_not_lowered_onto_a_mug():

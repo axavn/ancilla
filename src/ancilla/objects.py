@@ -1,11 +1,13 @@
-"""The first five objects. Each one's origin is the middle of its base, so z is simply where it stands."""
+"""Everything the arms may one day pick up. Each one's origin is the middle of its base, so z is simply where it stands."""
 
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 
 import numpy as np
 
+from . import layout as L
 from .shapes import Shapes
 
 WHITE, STEEL = (0.94, 0.94, 0.92, 1), (0.78, 0.79, 0.81, 1)
@@ -28,11 +30,10 @@ def _mug(s: Shapes) -> None:
         s.box(size, pos, mass=0.01, rgba=blue)
 
 
-def _textbook(s: Shapes) -> None:
-    # Stands on its long edge with the 3.8 cm thickness across y. Lying flat, no gripper could get under it.
-    length, thick, tall, cover = 0.24, 0.038, 0.17, 0.003
-    red = (0.62, 0.13, 0.14, 1)
-    s.collide("box", (length / 2, thick / 2, tall / 2), (0, 0, tall / 2), 0.9)
+def _book(s: Shapes, size, mass: float, colour, title=(0.95, 0.85, 0.55, 1), cover=0.003) -> None:
+    # Stands on its spine with its thickness across y, because no gripper can get under it when it lies flat.
+    length, thick, tall = size
+    s.collide("box", (length / 2, thick / 2, tall / 2), (0, 0, tall / 2), mass)
     s.show(
         "box",
         (length / 2 - 0.004, thick / 2 - cover, tall / 2 - 0.004),
@@ -40,11 +41,14 @@ def _textbook(s: Shapes) -> None:
         rgba=(0.95, 0.93, 0.86, 1),
     )
     for side in (-1, 1):
-        s.show("box", (length / 2, cover / 2, tall / 2), (0, side * (thick - cover) / 2, tall / 2), rgba=red)
         s.show(
-            "box", (0.07, 0.0004, 0.022), (0, side * (thick / 2 + 0.0003), 0.115), rgba=(0.95, 0.85, 0.55, 1)
+            "box", (length / 2, cover / 2, tall / 2), (0, side * (thick - cover) / 2, tall / 2), rgba=colour
         )
-    s.show("box", (length / 2, thick / 2, cover / 2), (0, 0, cover / 2), rgba=red)  # the spine
+    s.show("box", (length / 2, thick / 2, cover / 2), (0, 0, cover / 2), rgba=colour)  # the spine
+    # The front cover is the -y side, and is read with the spine on its left and the -x end at the top.
+    front = -(thick / 2 + 0.0003)
+    for x, high, wide in ((-0.24, 0.075, 0.33), (-0.08, 0.018, 0.26), (0.36, 0.018, 0.18)):
+        s.show("box", (length * high, 0.0004, tall * wide), (length * x, front, tall / 2), rgba=title)
 
 
 def _bowl(s: Shapes) -> None:
@@ -88,20 +92,271 @@ def _can(s: Shapes) -> None:
     s.collide("cylinder", (r, h / 2), (0, 0, h / 2), 0.02)
 
 
-@dataclass(frozen=True)
-class Grasp:
-    """How a hand pointing straight down takes hold of an object that is standing up."""
+def _mouse(s: Shapes) -> None:
+    half_length, half_width, h = 0.056, 0.031, 0.037
+    outline = [(0.01, 0), (0.95, 0), (1, 0.008), (0.93, 0.022), (0.72, 0.031), (0.40, 0.0355), (0.01, h)]
+    s.lathe(outline, (0.17, 0.18, 0.20, 1), stretch=(half_length, half_width))
+    s.show("box", (0.007, 0.003, 0.003), (0.028, 0, 0.0325), rgba=STEEL)  # the wheel
+    s.collide("box", (0.048, 0.027, 0.011), (0, 0, 0.011), 0.07)
+    s.collide("box", (0.034, 0.018, 0.007), (0, 0, 0.029), 0.02)
 
-    height: float  # how far above the object's base the fingers close
-    width: float  # how far apart they are once they have
-    # The directions the fingers may close along, in degrees from the object's own x axis. They turn with
-    # the object. None means any direction will do, which is only true of round things.
-    across: tuple[float, ...] | None = None
+
+def _water_bottle(s: Shapes) -> None:
+    r, shoulder, neck, cap, h = 0.034, 0.155, 0.018, 0.021, 0.21
+    s.lathe(
+        [(AXIS, 0), (r - 0.002, 0), (r, 0.004), (r, shoulder), (neck, 0.178), (AXIS, 0.178)],
+        (0.16, 0.45, 0.50, 1),
+    )
+    s.show("cylinder", (cap, (h - 0.176) / 2), (0, 0, (h + 0.176) / 2), rgba=(0.12, 0.13, 0.14, 1))
+    s.collide("cylinder", (r, shoulder / 2), (0, 0, shoulder / 2), 0.47)
+    s.collide("cylinder", (cap, (h - shoulder) / 2), (0, 0, (h + shoulder) / 2), 0.03)
+
+
+def _gum(s: Shapes) -> None:
+    s.box((0.0375, 0.016, 0.006), (0, 0, 0.006), mass=0.03, rgba=(0.16, 0.60, 0.44, 1))
+    s.show("box", (0.0376, 0.0161, 0.0022), (0, 0, 0.0062), rgba=WHITE)
+    s.show("box", (0.020, 0.008, 0.0003), (-0.004, 0, 0.0121), rgba=WHITE)
+
+
+def _eraser(s: Shapes) -> None:
+    s.collide("box", (0.0275, 0.0115, 0.006), (0, 0, 0.006), 0.02)
+    s.show("box", (0.0275, 0.0112, 0.0058), (0, 0, 0.006), rgba=(0.96, 0.95, 0.94, 1))
+    s.show("box", (0.018, 0.0117, 0.0061), (-0.0098, 0, 0.0061), rgba=(0.18, 0.28, 0.58, 1))  # the sleeve
+
+
+def _calculator(s: Shapes) -> None:
+    length, width, h = 0.145, 0.070, 0.015
+    s.box((length / 2, width / 2, h / 2), (0, 0, h / 2), mass=0.12, rgba=(0.22, 0.24, 0.27, 1))
+    s.show("box", (0.017, 0.029, 0.0006), (-0.046, 0, h), rgba=(0.66, 0.74, 0.64, 1))
+    rows, columns = np.linspace(-0.014, 0.060, 6), np.linspace(-0.024, 0.024, 4)
+    s.blocks([(x, y, h) for x in rows for y in columns[:3]], (0.0045, 0.0060, 0.0015), WHITE)
+    s.blocks([(x, columns[3], h) for x in rows], (0.0045, 0.0060, 0.0015), (0.90, 0.50, 0.15, 1))
+
+
+def _candle(s: Shapes) -> None:
+    r, h = 0.036, 0.085
+    s.lathe(
+        [(AXIS, 0), (r, 0), (r, h), (r - 0.003, h), (r - 0.003, 0.066), (AXIS, 0.066)], (0.80, 0.62, 0.52, 1)
+    )
+    s.show("cylinder", (r - 0.003, 0.001), (0, 0, 0.066), rgba=(0.97, 0.94, 0.86, 1))
+    s.show("cylinder", (r + 0.0004, 0.015), (0, 0, 0.036), rgba=WHITE)
+    s.rod((0, 0, 0.066), (0.002, 0, 0.076), 0.001, (0.15, 0.13, 0.12, 1))
+    s.collide("cylinder", (r, h / 2), (0, 0, h / 2), 0.35)
+
+
+def _camera(s: Shapes) -> None:
+    # The lens looks along y. A longer one would be in the way of the fingers.
+    length, thick, h, black = 0.115, 0.036, 0.066, (0.12, 0.12, 0.13, 1)
+    s.box((length / 2, thick / 2, h / 2), (0, 0, h / 2), mass=0.30, rgba=black)
+    s.show("box", (length / 2 + 0.0003, thick / 2 + 0.0003, 0.007), (0, 0, h - 0.0065), rgba=STEEL)
+    s.rod(
+        (0.008, thick / 2, 0.029), (0.008, thick / 2 + 0.013, 0.029), 0.022, (0.20, 0.20, 0.21, 1), mass=0.06
+    )
+    s.rod((0.008, thick / 2 + 0.013, 0.029), (0.008, thick / 2 + 0.014, 0.029), 0.015, (0.10, 0.16, 0.30, 1))
+    s.show("cylinder", (0.0065, 0.003), (-0.040, 0, h + 0.003), rgba=(0.75, 0.20, 0.16, 1))  # shutter button
+    s.show("cylinder", (0.010, 0.003), (0.038, 0, h + 0.003), rgba=black)
+
+
+def _chip_bag(s: Shapes) -> None:
+    # A full bag standing up: thick at the bottom, pinched flat at the top. Stiff, unlike a real one.
+    half_width, h, across, up = 0.075, 0.20, np.linspace(-1, 1, 13), np.linspace(0, 1, 15)
+    thick = np.interp(up, (0, 0.12, 0.35, 0.65, 0.92, 1), (0.020, 0.027, 0.029, 0.023, 0.003, 0.001))
+    front = np.array(
+        [
+            [(u * half_width, t * (1 - u**4) ** 0.5, v * h) for u in across]
+            for v, t in zip(up, thick, strict=True)
+        ]
+    )
+    vertices = np.concatenate([front.reshape(-1, 3), (front * (1, -1, 1)).reshape(-1, 3)])
+    n, back, faces = len(across), front.shape[0] * front.shape[1], []
+    for i in range(len(up) - 1):
+        for j in range(n - 1):
+            a, b, c, d = i * n + j, i * n + j + 1, (i + 1) * n + j + 1, (i + 1) * n + j
+            faces += [(a, c, b), (a, d, c), (back + a, back + b, back + c), (back + a, back + c, back + d)]
+    for j in range(n - 1):  # close the bottom and the top
+        top = (len(up) - 1) * n + j
+        faces += [(j, j + 1, back + j + 1), (j, back + j + 1, back + j)]
+        faces += [(top, back + top + 1, top + 1), (top, back + top, back + top + 1)]
+    s.mesh(vertices, faces, (0.84, 0.24, 0.16, 1))
+    s.show("ellipsoid", (0.042, 0.0302, 0.034), (0, 0, 0.088), rgba=(0.97, 0.80, 0.25, 1))
+    for bottom, top, half, mass in (
+        (0, 0.12, 0.025, 0.035),
+        (0.12, 0.165, 0.018, 0.010),
+        (0.165, h, 0.004, 0.005),
+    ):
+        s.collide("box", (half_width * 0.93, half, (top - bottom) / 2), (0, 0, (top + bottom) / 2), mass)
+
+
+def _napkins(s: Shapes) -> None:
+    # A flat stack. One solid block for now: real cloth comes with the napkin skill.
+    half, h, layers = 0.0825, 0.025, 8
+    s.collide("box", (half, half, h / 2), (0, 0, h / 2), 0.04)
+    for i in range(layers):
+        shift = 0.0012 * ((i * 5) % 3 - 1)
+        s.show(
+            "box",
+            (half - 0.0015, half - 0.0015, h / layers / 2 - 0.0003),
+            (shift, -shift, (i + 0.5) * h / layers),
+            rgba=(0.93, 0.91, 0.86, 1) if i % 2 else (0.85, 0.83, 0.78, 1),
+        )
+    s.show("box", (half - 0.002, 0.0006, 0.0002), (0, 0, h), rgba=(0.80, 0.78, 0.73, 1))  # the folds
+    s.show("box", (0.0006, half - 0.002, 0.0002), (0, 0, h), rgba=(0.80, 0.78, 0.73, 1))
+
+
+def _cup(s: Shapes, h: float, colour, mass: float) -> None:
+    """A plain straight cup, 7.4 cm wide so that it fits between the fingers as a whole."""
+    r, wall = CUP_RADIUS, 0.003
+    s.lathe([(AXIS, 0), (r, 0), (r, h), (r - wall, h), (r - wall, 0.005), (AXIS, 0.005)], colour)
+    s.collide("cylinder", (r - wall, 0.003), (0, 0, 0.003), mass * 0.4)
+    s.ring(r - wall / 2, 0.0, h, wall, mass * 0.6)
+
+
+# What stands in a cup sticks out by 2.3 cm at most: the palm is 3.6 cm above the grip point, and would hit
+# anything longer when the whole cup is picked up. For now it is all one piece with the cup.
+CUP_RADIUS, STICKS_OUT = 0.037, 0.023
+
+
+def _pencil_cup(s: Shapes) -> None:
+    h = 0.12
+    _cup(s, h, (0.30, 0.33, 0.36, 1), 0.15)
+    yellow, wood, blue = (0.95, 0.72, 0.15, 1), (0.88, 0.72, 0.52, 1), (0.12, 0.22, 0.60, 1)
+    top = h + STICKS_OUT
+    for angle, drop, kind in (
+        (0.3, 0.000, yellow),
+        (1.6, 0.007, blue),
+        (2.8, 0.003, yellow),
+        (4.0, 0.010, (0.7, 0.12, 0.12, 1)),
+        (5.2, 0.005, yellow),
+    ):
+        out = np.array([np.cos(angle), np.sin(angle), 0])
+        foot, tip = -out * 0.020 + (0, 0, 0.008), out * 0.027 + (0, 0, top - drop)
+        near = tip + (foot - tip) * (0.10 if kind == yellow else 0.25)
+        s.rod(foot, near, 0.0036, kind, mass=0.005)
+        s.rod(near, tip, 0.0024 if kind == yellow else 0.0042, wood if kind == yellow else kind, mass=0.001)
+
+
+def _utensil_cup(s: Shapes) -> None:
+    h = 0.14
+    _cup(s, h, (0.86, 0.82, 0.74, 1), 0.20)
+    top = h + STICKS_OUT
+    for angle, kind in ((0.5, "fork"), (2.6, "spoon"), (4.7, "knife")):
+        out = np.array([np.cos(angle), np.sin(angle), 0])
+        foot, neck, tip = (
+            -out * 0.018 + (0, 0, 0.008),
+            out * 0.010 + (0, 0, h - 0.018),
+            out * 0.020 + (0, 0, top - 0.002),
+        )
+        s.rod(foot, neck, 0.0030, STEEL, mass=0.03)
+        s.rod(neck, tip, 0.0030, STEEL, mass=0.01)
+        middle = (neck + tip) / 2
+        if kind == "spoon":
+            s.show("ellipsoid", (0.0135, 0.0040, (top - h + 0.018) / 2), middle, rgba=STEEL)
+        elif kind == "knife":
+            s.show("box", (0.0085, 0.0010, (top - h + 0.014) / 2), middle, rgba=STEEL)
+        else:
+            s.show("box", (0.0110, 0.0012, 0.006), neck + (0, 0, 0.010), rgba=STEEL)
+            for x in (-0.0095, -0.0032, 0.0032, 0.0095):
+                s.show("box", (0.0014, 0.0012, 0.013), middle + (x, 0, 0.007), rgba=STEEL)
+
+
+def _tape_measure(s: Shapes) -> None:
+    # Stands on its flat edge, 3.4 cm thick across y, with the end of the tape sticking out along x.
+    half, thick, h, yellow = 0.035, 0.034, 0.068, (0.96, 0.78, 0.10, 1)
+    s.collide("box", (half, thick / 2, h / 2), (0, 0, h / 2), 0.25)
+    s.show("box", (half, thick / 2, 0.018), (0, 0, 0.018), rgba=(0.13, 0.13, 0.14, 1))
+    s.rod((0, -thick / 2, h - half), (0, thick / 2, h - half), half, (0.13, 0.13, 0.14, 1))
+    for side in (-1, 1):
+        face = side * thick / 2
+        s.rod((0, face, h - half), (0, face + side * 0.0008, h - half), half * 0.78, yellow)
+        s.rod((0, face, h - half), (0, face + side * 0.0012, h - half), half * 0.30, WHITE)
+    s.box((0.005, 0.0125, 0.0008), (half + 0.005, 0, 0.007), mass=0.002, rgba=yellow)
+    s.box((0.0008, 0.0125, 0.0055), (half + 0.010, 0, 0.0065), mass=0.003, rgba=STEEL)
+
+
+def _charger(s: Shapes) -> None:
+    # A plug-in block lying down, prongs along x. No cable: that would need the socket too (step 8).
+    half, thick = 0.026, 0.028
+    s.box((half, half, thick / 2), (0, 0, thick / 2), mass=0.10, rgba=(0.95, 0.95, 0.94, 1))
+    for y in (-0.0064, 0.0064):
+        s.box((0.008, 0.0008, 0.0032), (half + 0.008, y, thick / 2), mass=0.002, rgba=STEEL)
+    s.show("box", (0.0004, 0.0045, 0.0014), (-half, 0, thick / 2), rgba=(0.2, 0.2, 0.2, 1))  # the USB-C hole
+
+
+IPAD, NOTEBOOK = (0.248, 0.0062, 0.179), (0.250, 0.015, 0.176)  # length, thickness, height on their long edge
+
+
+def _ipad(s: Shapes) -> None:
+    length, thick, tall = (v / 2 for v in IPAD)
+    s.box((length, thick, tall), (0, 0, tall), mass=0.46, rgba=(0.62, 0.65, 0.70, 1))
+    s.show("box", (length - 0.002, 0.0003, tall - 0.002), (0, -thick, tall), rgba=(0.05, 0.05, 0.06, 1))
+    s.show(
+        "box", (length - 0.010, 0.0003, tall - 0.010), (0, -thick - 0.0003, tall), rgba=(0.30, 0.27, 0.48, 1)
+    )
+    icons = [
+        (x, -thick - 0.0006, tall + z) for x in np.linspace(-0.09, 0.09, 6) for z in (-0.06, 0.015, 0.05)
+    ]
+    s.blocks(icons, (0.0085, 0.0003, 0.0085), (0.93, 0.93, 0.96, 1))
+
+
+def _notebook(s: Shapes) -> None:
+    length, thick, tall = NOTEBOOK
+    _book(s, NOTEBOOK, 0.28, (0.13, 0.20, 0.32, 1), title=(0.86, 0.82, 0.72, 1), cover=0.002)
+    s.show(
+        "box",
+        (0.003, thick / 2 + 0.0008, tall / 2 + 0.0006),
+        (length * 0.38, 0, tall / 2),
+        rgba=(0.80, 0.30, 0.24, 1),
+    )
+
+
+@dataclass(frozen=True)
+class Rest:
+    """How an object should sit once it has been put somewhere: which side is up, and which way it faces.
+
+    Both are directions in the object's own frame. "Away" is the side that should point away from the user,
+    so a new object needs only this line to be set down, and checked, the right way round.
+    """
+
+    up: tuple[int, int, int] = (0, 0, 1)
+    away: tuple[int, int, int] | None = None  # None means it looks the same all the way round
+    within: float = 20.0  # how many degrees off still looks right
+    angled: float = 0.0  # degrees anticlockwise from straight ahead: set by the spot, not by the object
+    either_edge: bool = False  # may as well stand on its opposite edge, as a book may
+    same_every: float = 360.0  # degrees after which it looks the same again: 180 if back to front is as good
+
+    def misses(self, rotation: np.ndarray) -> tuple[float, float]:
+        """Degrees off, for an object's rotation matrix: how far it leans, and how far it is turned."""
+        up = rotation @ np.array(self.up, float)
+        lean = float(np.degrees(np.arccos(np.clip(abs(up[2]) if self.either_edge else up[2], -1, 1))))
+        if self.away is None:
+            return lean, 0.0
+        away = rotation @ np.array(self.away, float)
+        turned = float(np.degrees(np.arctan2(-away[1], -away[0]))) - self.angled  # straight away is along -x
+        return lean, abs((turned + self.same_every / 2) % self.same_every - self.same_every / 2)
 
     @property
-    def choices(self) -> tuple[float | None, ...]:
-        """The directions to try, in radians, or a single None if any will do."""
-        return (None,) if self.across is None else tuple(np.radians(self.across))
+    def other_edge(self) -> "Rest":
+        """The same, but standing on the opposite edge."""
+        return replace(self, up=tuple(-v for v in self.up))
+
+    @property
+    def headings(self) -> list[float]:
+        """Turns to aim for, in radians, best first. All leave some room for landing a little crooked."""
+        round_again = np.arange(0, 360, self.same_every)
+        return [float(np.radians(again + skew)) for again in round_again for skew in self.skews]
+
+    @property
+    def skews(self) -> list[float]:
+        """How many degrees from straight each of the headings is, for one way round."""
+        return [self.within * part for part in (0, 0.35, -0.35, 0.7, -0.7)]
+
+    def rotation(self, turn: float = 0.0) -> np.ndarray:
+        """The rotation matrix of an object resting like this, turned a little if asked (radians)."""
+        up, away = np.array(self.up, float), np.array(self.away or (-1, 0, 0), float)
+        own = np.column_stack([-away, np.cross(up, -away), up])  # what ends up along the table's x, y and z
+        turn += np.radians(self.angled)
+        c, s = np.cos(turn), np.sin(turn)
+        return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ own.T
 
 
 @dataclass(frozen=True)
@@ -110,21 +365,92 @@ class ObjectType:
     radius: float  # the circle it fits inside however it is turned, for placing things without overlap
     core: float  # the circle it always covers however it is turned: nothing else can stand there
     height: float
-    grasp: Grasp | None = None  # None means not learnt yet
+    stands: Rest  # required, so that no object can be added without saying how it should sit
+    lies: Rest | None = None  # how it lies when it is out to be used, if that isn't how it stands
 
 
-# Everything is held near its top: any lower and it would hit the palm, which is only 2.6 cm above the grip
-# point. Held above its middle, an object also hangs steadily rather than swinging over.
-#   mug: the handle points along x, so the fingers close across y, or up to 45 degrees either side of that.
-#   textbook: only its thickness (3.8 cm, across y) fits between the fingers.
-#   pill bottle: held by the cap, which is a little wider than the bottle.
+# How things face, seen from the chair. A book standing at the back shows a cover. In use it lies with its front
+# cover (its -y side) up, its spine on the left and the top of the page away from the user.
+ANY_WAY_ROUND = Rest()  # upright, and round enough that nobody can tell which way it faces
+SHOWS_A_COVER = Rest(away=(0, 1, 0), same_every=180, either_edge=True)
+READY_TO_READ = Rest(up=(0, -1, 0), away=(-1, 0, 0))
+LENGTHWAYS = Rest(away=(0, 1, 0), same_every=180)
+
 OBJECTS: dict[str, ObjectType] = {
-    "mug": ObjectType(_mug, 0.065, 0.036, 0.095, Grasp(0.078, 0.072, across=(90, 60, 120, 45, 135))),
-    "textbook": ObjectType(_textbook, 0.125, 0.019, 0.17, Grasp(0.150, 0.038, across=(90,))),
-    "bowl": ObjectType(_bowl, 0.080, 0.075, 0.060),
-    "pill_bottle": ObjectType(_pill_bottle, 0.030, 0.023, 0.082, Grasp(0.066, 0.046)),
-    "can": ObjectType(_can, 0.040, 0.033, 0.122, Grasp(0.10, 0.066)),
+    "mug": ObjectType(
+        _mug,
+        0.065,
+        0.036,
+        0.095,
+        stands=Rest(away=(0, 1, 0), within=50),
+    ),
+    "textbook": ObjectType(
+        partial(_book, size=(0.24, 0.038, 0.17), mass=0.9, colour=(0.62, 0.13, 0.14, 1)),
+        0.125,
+        0.019,
+        0.17,
+        stands=SHOWS_A_COVER,
+        lies=READY_TO_READ,
+    ),
+    "bowl": ObjectType(_bowl, 0.080, 0.075, 0.060, stands=ANY_WAY_ROUND),
+    "pill_bottle": ObjectType(_pill_bottle, 0.030, 0.023, 0.082, stands=ANY_WAY_ROUND),
+    "can": ObjectType(_can, 0.040, 0.033, 0.122, stands=ANY_WAY_ROUND),
+    "novel": ObjectType(
+        partial(_book, size=(0.20, 0.026, 0.13), mass=0.30, colour=(0.16, 0.42, 0.36, 1)),
+        0.101,
+        0.013,
+        0.13,
+        stands=SHOWS_A_COVER,
+        lies=READY_TO_READ,
+    ),
+    "cookbook": ObjectType(
+        partial(_book, size=(0.23, 0.030, 0.16), mass=0.65, colour=(0.86, 0.52, 0.18, 1), title=WHITE),
+        0.116,
+        0.015,
+        0.16,
+        stands=SHOWS_A_COVER,
+        lies=READY_TO_READ,
+    ),
+    "mouse": ObjectType(_mouse, 0.057, 0.031, 0.037, stands=Rest(away=(1, 0, 0))),
+    "water_bottle": ObjectType(_water_bottle, 0.034, 0.034, 0.21, stands=ANY_WAY_ROUND),
+    "gum": ObjectType(_gum, 0.041, 0.016, 0.012, stands=LENGTHWAYS),
+    "eraser": ObjectType(_eraser, 0.030, 0.0115, 0.012, stands=LENGTHWAYS),
+    "calculator": ObjectType(_calculator, 0.081, 0.035, 0.0165, stands=Rest(away=(-1, 0, 0))),
+    "candle": ObjectType(_candle, 0.037, 0.036, 0.085, stands=ANY_WAY_ROUND),
+    "camera": ObjectType(_camera, 0.061, 0.018, 0.072, stands=Rest(away=(0, -1, 0))),
+    "chip_bag": ObjectType(_chip_bag, 0.080, 0.004, 0.20, stands=LENGTHWAYS),
+    "tape_measure": ObjectType(_tape_measure, 0.049, 0.017, 0.068, stands=LENGTHWAYS),
+    "ipad": ObjectType(
+        _ipad,
+        0.125,
+        0.0031,
+        0.179,
+        stands=Rest(away=(0, 1, 0)),
+        lies=Rest(up=(0, -1, 0), away=(-1, 0, 0), same_every=180),
+    ),
+    "notebook": ObjectType(
+        _notebook, 0.126, 0.0075, 0.177, stands=Rest(away=(0, 1, 0), either_edge=True), lies=READY_TO_READ
+    ),
+    "pencil_cup": ObjectType(_pencil_cup, CUP_RADIUS, CUP_RADIUS, 0.143, stands=ANY_WAY_ROUND),
+    "utensil_cup": ObjectType(_utensil_cup, CUP_RADIUS, CUP_RADIUS, 0.163, stands=ANY_WAY_ROUND),
+    "napkins": ObjectType(_napkins, 0.118, 0.0825, 0.025, stands=Rest(away=(0, 1, 0), same_every=90)),
+    "charger": ObjectType(_charger, 0.044, 0.026, 0.028, stands=Rest(away=(1, 0, 0))),
 }
+
+
+def rest_at(thing: str, spot: str) -> Rest | None:
+    """How an object should sit on a spot, or None in the tub and the bin, where any way will do."""
+    kind, place = OBJECTS[thing], L.PLACES[spot]
+    if place.is_container:
+        return None
+    if place.any_way_round:
+        return replace(kind.stands, away=None)
+    if kind.lies and not place.put_away:
+        return kind.lies
+    return replace(kind.stands, angled=place.angled)
+
+
+FIRST_FIVE = ("mug", "textbook", "bowl", "pill_bottle", "can")
 
 
 def add_object(name: str, worldbody: ET.Element, asset: ET.Element) -> None:

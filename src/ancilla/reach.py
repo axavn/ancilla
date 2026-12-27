@@ -7,6 +7,7 @@ set of different arm shapes is tried, and an answer only counts if no joint is n
 
 import copy
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import mujoco
@@ -35,6 +36,21 @@ def hand_pointing(direction, turn: float = 0.0) -> np.ndarray:
     c, s = np.cos(turn), np.sin(turn)
     return np.column_stack([c * x + s * y, -s * x + c * y, z])
 
+
+@dataclass(frozen=True)
+class Tip:
+    """Tipping something over the edge it stands on, to lay it down."""
+
+    edge: tuple[float, float, float]  # a point on that edge, from the table centre
+    axis: tuple[float, float, float]  # the direction of the edge: it turns anticlockwise about this
+    slide: tuple[float, float, float] = (0.0, 0.0, 0.0)  # the edge moves this far along the table meanwhile
+    right_up: bool = False  # a quarter turn, to stand something up, instead of as far down as it will go
+
+
+# A hand can't lay a book all the way down, because the palm is wider than the book is tall. It lets go at the
+# lowest angle it can reach, and only if that is low enough for the rest of the way to be a gentle drop.
+TIP_STEP, TIP_LEAST, TIP_MOST = np.radians(3), np.radians(51), np.radians(66)
+TIP_CLEARANCE = 0.002
 
 EVERY_WAY = tuple(np.radians([90, 0, 45, 135, 67.5, 22.5, 157.5, 112.5]))
 
@@ -79,6 +95,7 @@ class ArmSolver:
         self.hand_geoms = np.array([n in hand for n in self.owner])
         self.loose = np.array([model.body_dofnum[model.body_rootid[b]] == 6 for b in model.geom_bodyid])
         self.margins = model.geom_margin.copy()
+        self.solid = model.geom_contype > 0
         # Until see() is called, loose objects are ignored: that asks about the layout, not today's clutter.
         self.ignored = self.loose.copy()
         self.let_go()
@@ -116,19 +133,35 @@ class ArmSolver:
         self.ignored[:] = False
         self.target = self.owner == (target or "")
 
+    def situation(self) -> tuple:
+        """Everything that decides what this arm can reach right now. Equal means that nothing has changed."""
+        qpos = self.data.qpos.copy()
+        qpos[self.qpos] = qpos[self.fingers] = 0.0
+        held: tuple = ()
+        if self.held_qpos is not None:
+            qpos[self.held_qpos : self.held_qpos + 7] = 0.0
+            closed = np.asarray(self.finger_places[0], float).round(5).tobytes()
+            held = (self.held_offset.round(5).tobytes(), self.held_turn.round(5).tobytes(), closed)
+        return (
+            qpos.round(6).tobytes(),
+            self.ignored.tobytes(),
+            self.target.tobytes(),
+            self.held.tobytes(),
+            held,
+        )
+
     def carry(self, name: str, data: mujoco.MjData) -> None:
         """From now on, treat an object as part of the hand, held just as it is held in `data`."""
         body, hand = self.model.body(name).id, data.site_xmat[self.site].reshape(3, 3)
         offset = hand.T @ (data.xpos[body] - data.site_xpos[self.site])
         self._hold(name, offset, hand.T @ data.xmat[body].reshape(3, 3), data.qpos[self.fingers].copy())
 
-    def imagine_carrying(self, name: str, height: float, width: float, across: float) -> None:
-        """Plan as if the hand already held an object, gripped `height` above its base
-        with the fingers `width` apart.
+    def imagine_carrying(self, name: str, point, hand: np.ndarray, width: float) -> None:
+        """Plan as if the hand already held an object at this point, with the fingers `width` apart.
 
-        `across` is the direction the fingers would close along, measured from the object's own x axis.
+        `point` and the rotation of the `hand` are given in the object's own frame.
         """
-        self._hold(name, np.array([0.0, 0.0, height]), hand_down(across).T, width / 2)
+        self._hold(name, -hand.T @ np.asarray(point), hand.T, width / 2)
 
     def _hold(self, name: str, offset: np.ndarray, turn: np.ndarray, closed) -> None:
         self.held = self.owner == name
@@ -141,7 +174,7 @@ class ArmSolver:
     def is_near(self, name: str, position, distance: float) -> bool:
         """Is any solid part of an object within `distance` of an upright line through `position`?"""
         for g in np.flatnonzero(self.owner == name):
-            if not self.model.geom_contype[g]:
+            if not self.solid[g]:
                 continue
             # Slide the line's height through the part, so tall and short things are treated alike.
             z = self.data.geom_xpos[g][2]
@@ -160,6 +193,19 @@ class ArmSolver:
 
     def _notice_near_misses(self) -> None:
         self.model.geom_margin[:] = np.where(self.mine, CLEARANCE, self.margins)
+        self._watch(self.mine)
+
+    def _watch(self, movers: np.ndarray) -> None:
+        """Only look for bumps that involve these shapes. The rest of a full desk touching itself takes far longer.
+
+        MuJoCo compares two shapes if the `contype` of one matches the `conaffinity` of the other.
+        """
+        model = self.model
+        model.geom_contype[:] = self.solid & movers
+        model.geom_conaffinity[:] = self.solid
+        model.body_contype[:] = model.body_conaffinity[:] = 0
+        np.bitwise_or.at(model.body_contype, model.geom_bodyid, model.geom_contype)
+        np.bitwise_or.at(model.body_conaffinity, model.geom_bodyid, model.geom_conaffinity)
 
     def _move_held_object(self) -> None:
         hand, quat = self.data.site_xmat[self.site].reshape(3, 3), np.zeros(4)
@@ -179,25 +225,28 @@ class ArmSolver:
         """How far the tightest joint is from its limit."""
         return float(np.minimum(joints - self.low, self.high - joints).min())
 
-    def solutions(self, position, rotation) -> Iterator[Reach]:
-        """Every different arm shape found that puts the grip point at `position` (from the table centre)."""
+    def solutions(self, position, rotation, exact: bool = False) -> Iterator[Reach]:
+        """Every different arm shape found that puts the grip point at `position` (from the table centre).
+
+        Two fingers grip the same after half a turn, so the hand may come either way round unless it is `exact`.
+        """
         target = np.asarray(position, float) + (0, 0, L.TABLE_HEIGHT)
         seen: list[np.ndarray] = []
-        for guess in self._guesses(position):
-            found = self._descend(guess, target, rotation)
+        for guess in self._guesses(position, exact):
+            found = self._descend(guess, target, rotation, exact)
             if found is None or any(np.abs(found.joints - old).max() < 0.1 for old in seen):
                 continue
             seen.append(found.joints)
             if found.margin >= JOINT_MARGIN and not self.touching():
                 yield found
 
-    def _guesses(self, position) -> list[np.ndarray]:
+    def _guesses(self, position, every_turn: bool) -> list[np.ndarray]:
         """Different arm shapes to start from: shoulder aimed near the target, elbow out to either side."""
         dx, dy = np.asarray(position[:2]) - self.base
         aim = (np.arctan2(dy, dx) - self.facing + np.pi) % (2 * np.pi) - np.pi
         shapes = []
         for elbow in (0.0, 0.8, -0.8, 1.6, -1.6):
-            for wrist in (0.0, np.pi / 2, -np.pi / 2):
+            for wrist in (0.0, np.pi / 2, -np.pi / 2, -np.pi)[: 4 if every_turn else 3]:
                 shape = HOME + (aim - elbow, 0, elbow, 0, 0, 0, wrist)
                 shapes.append(shape)
         return [np.clip(shape, self.low + JOINT_MARGIN, self.high - JOINT_MARGIN) for shape in shapes]
@@ -215,20 +264,95 @@ class ArmSolver:
             path.append(pose)
         return path
 
-    def _descend(self, q, target, rotation) -> Reach | None:
+    def tip(self, start: Reach, tip: Tip) -> list[Reach]:
+        """Poses that tip an object over one of its bottom edges.
+
+        Laying it down goes as far as the hand can. Standing it up is all or nothing: without a way to do the
+        whole quarter turn, only the starting pose comes back.
+        """
+        at, rotation = self.at(start.joints)
+        path, corner = [start], np.array(tip.edge)
+        most, clearance = (np.pi / 2, 0.0) if tip.right_up else (TIP_MOST, TIP_CLEARANCE)
+        for angle in np.arange(TIP_STEP, most + 1e-6, TIP_STEP):
+            # Lying flat it would twist in the fingers if it were dragged, so that waits until it is well up.
+            drawn = max(angle / most - 1 / 3, 0) * 1.5 * np.array(tip.slide)
+            turn = np.zeros(9)
+            quat = [np.cos(angle / 2), *(np.sin(angle / 2) * np.array(tip.axis))]
+            mujoco.mju_quat2Mat(turn, np.array(quat))
+            turn = turn.reshape(3, 3)
+            target = corner + drawn + turn @ (at - corner) + (0, 0, L.TABLE_HEIGHT)
+            pose = self._descend(path[-1].joints, target, turn @ rotation, exact=True)
+            if pose is None or pose.margin < JOINT_MARGIN or self.touching(clearance):
+                break
+            if np.abs(pose.joints - path[-1].joints).max() > np.radians(20):
+                break
+            path.append(pose)
+        return (
+            path
+            if not tip.right_up or angle > most - TIP_STEP / 2 and len(path) > round(most / TIP_STEP)
+            else path[:1]
+        )
+
+    def guesses(self, position) -> list[np.ndarray]:
+        """Arm shapes to start solving from."""
+        return self._guesses(position, every_turn=True)
+
+    def solve(self, start: np.ndarray, position, rotation: np.ndarray) -> Reach | None:
+        """One arm shape that puts the hand exactly there, found from this starting shape. Bumps aren't checked."""
+        return self._descend(start, np.asarray(position) + (0, 0, L.TABLE_HEIGHT), rotation)
+
+    @contextmanager
+    def empty_handed(self):
+        """Plan for a moment as if what the hand holds had been let go of, and were out of the way."""
+        ignored, held_qpos = self.ignored.copy(), self.held_qpos
+        self.ignored |= self.held
+        self.held_qpos = None
+        try:
+            yield
+        finally:
+            self.ignored[:], self.held_qpos = ignored, held_qpos
+
+    def bumps_if_at(self, name: str, position, rotation: np.ndarray) -> list[str]:
+        """What an object would bump into if it rested here. Touching the table doesn't count."""
+        body, quat = self.model.body(name), np.zeros(4)
+        mujoco.mju_mat2Quat(quat, rotation.ravel())
+        start = self.model.jnt_qposadr[body.jntadr[0]]
+        before = self.data.qpos[start : start + 7].copy()
+        self.data.qpos[start : start + 7] = [*(np.asarray(position) + (0, 0, L.TABLE_HEIGHT)), *quat]
+        mujoco.mj_kinematics(self.model, self.data)
+        self._watch(self.owner == name)
+        mujoco.mj_collision(self.model, self.data)
+        self._watch(self.mine)
+        found = set()
+        for c in self.data.contact[: self.data.ncon]:
+            a, b = int(c.geom1), int(c.geom2)
+            if (self.owner[a] == name) == (self.owner[b] == name) or self.ignored[a] or self.ignored[b]:
+                continue
+            other = b if self.owner[a] == name else a
+            if self.owner[other] != "table" and not self.arm_geoms[other] and c.dist < GAP:
+                found.add(str(self.owner[other]))
+        self.data.qpos[start : start + 7] = before
+        return sorted(found)
+
+    def _descend(self, q, target, rotation, exact: bool = False) -> Reach | None:
         jacp, jacr = np.zeros((3, self.model.nv)), np.zeros((3, self.model.nv))
-        for attempt in range(80):
+        for attempt in range(50):  # the ones that work out take 9 on average, and 49 at most
             self.data.qpos[self.qpos] = q
             mujoco.mj_kinematics(self.model, self.data)
-            if attempt == 0 and self.data.site_xmat[self.site].reshape(3, 3)[:, 0] @ rotation[:, 0] < 0:
+            across = self.data.site_xmat[self.site].reshape(3, 3)[:, 0]
+            if attempt == 0 and not exact and across @ rotation[:, 0] < 0:
                 # Two fingers grip the same after half a turn, so use whichever way round is nearer.
                 rotation = rotation * np.array([-1, -1, 1])
             mujoco.mj_comPos(self.model, self.data)
             shift = target - self.data.site_xpos[self.site]
             now = self.data.site_xmat[self.site].reshape(3, 3)
-            twist = 0.5 * sum(np.cross(now[:, i], rotation[:, i]) for i in range(3))
+            # Half the sum of the cross products of the axes. np.cross does the same, but far slower.
+            turn = rotation @ now.T
+            twist = 0.5 * np.array(
+                [turn[2, 1] - turn[1, 2], turn[0, 2] - turn[2, 0], turn[1, 0] - turn[0, 1]]
+            )
             # The cross products vanish at exactly half a turn, so also check the angle itself.
-            angle = np.arccos(np.clip((np.trace(now.T @ rotation) - 1) / 2, -1, 1))
+            angle = np.arccos(np.clip((turn[0, 0] + turn[1, 1] + turn[2, 2] - 1) / 2, -1, 1))
             if np.linalg.norm(shift) < POSITION_TOLERANCE and angle < ANGLE_TOLERANCE:
                 return Reach(q.copy(), float(np.linalg.norm(shift)), self.room(q))
             mujoco.mj_jacSite(self.model, self.data, jacp, jacr, self.site)
@@ -298,18 +422,19 @@ def reach_spot(
     height: float = GRASP_HEIGHT,
     closing: tuple[float, ...] | None = None,
     accept: Callable[[list[Reach]], bool] = lambda path: True,
+    exact: bool = False,
 ) -> list[Reach] | None:
     """The comfiest way straight down to `height` above a place: poses from waiting above to being there.
 
     `closing` lists the directions the fingers may close along. None means any. `accept` can turn a way
-    down, however comfy, for reasons of its own.
+    down, however comfy, for reasons of its own. `exact` means that half a turn makes a difference.
     """
     at = np.array(position) + (0, 0, height)
     if solver.too_far(at) or solver.too_far(at + (0, 0, BACK_OFF)):
         return None
     best, best_room = None, 0.0
     for rotation in hands_down(closing):
-        for there in solver.solutions(at, rotation):
+        for there in solver.solutions(at, rotation, exact):
             # Work upwards from the spot, the tight end, then reverse it to get the way in.
             path = solver.straight_line(there, at, at + (0, 0, BACK_OFF), rotation)
             if path is None:

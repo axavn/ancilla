@@ -41,27 +41,60 @@ class Shapes:
             rgba="0.2 0.7 0.3 0.4",
         )
 
-    def show(self, shape: str, size, pos, rgba=(1, 1, 1, 1), material: str | None = None) -> None:
+    def show(
+        self, shape: str, size, pos, rgba=(1, 1, 1, 1), material: str | None = None, quat=(1, 0, 0, 0)
+    ) -> None:
         look = {"material": material} if material else {"rgba": fmt(rgba)}
-        self._geom("vis", type=shape, size=fmt(size), pos=fmt(pos), **_VISUAL, **look)
+        self._geom("vis", type=shape, size=fmt(size), pos=fmt(pos), quat=fmt(quat), **_VISUAL, **look)
+
+    def rod(self, start, end, radius: float, rgba, mass: float | None = None) -> None:
+        """A round stick between two points. It can only be touched if it is given a mass."""
+        start, end = np.asarray(start, float), np.asarray(end, float)
+        length = np.linalg.norm(end - start)
+        x, y, z = (end - start) / length
+        quat = (1, 0, 0, 0) if z > 1 - 1e-9 else np.array([1 + z, -y, x, 0]) / np.sqrt(2 * (1 + z))
+        size, middle = (radius, length / 2), (start + end) / 2
+        self.show("cylinder", size, middle, rgba=rgba, quat=quat)
+        if mass is not None:
+            self.collide("cylinder", size, middle, mass, quat=quat)
 
     def box(self, half_size, pos, mass: float = 0.1, **look) -> None:
         """A box that is both seen and touched."""
         self.collide("box", half_size, pos, mass)
         self.show("box", half_size, pos, **look)
 
-    def lathe(self, profile, rgba) -> None:
-        """Spin a closed (radius, height) outline around the vertical axis, like a potter's wheel."""
-        self._count += 1
-        mesh = f"{self.name}_mesh{self._count}"
+    def lathe(self, profile, rgba, stretch=(1.0, 1.0), shift=(0.0, 0.0)) -> None:
+        """Spin a closed (radius, height) outline around the vertical axis, like a potter's wheel.
+
+        `stretch` squashes the round shape into an oval by scaling x and y, and `shift` moves it off centre.
+        """
         angles = np.linspace(0, 2 * np.pi, SIDES, endpoint=False)
-        vertices = [(r * np.cos(a), r * np.sin(a), z) for r, z in profile for a in angles]
+        vertices = [
+            (r * np.cos(a) * stretch[0] + shift[0], r * np.sin(a) * stretch[1] + shift[1], z)
+            for r, z in profile
+            for a in angles
+        ]
         faces, rings = [], len(profile)
         for ring in range(rings):
             here, above = ring * SIDES, ((ring + 1) % rings) * SIDES
             for i in range(SIDES):
                 j = (i + 1) % SIDES
                 faces += [(here + i, here + j, above + j), (here + i, above + j, above + i)]
+        self.mesh(vertices, faces, rgba)
+
+    def blocks(self, middles, half_size, rgba) -> None:
+        """Many equal boxes drawn as one shape, such as keys. The arms never notice them, so they cost little."""
+        corners = np.array([(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * half_size
+        sides = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+        triangles = np.array([t for a, b, c, d in sides for t in ((a, b, c), (a, c, d))])
+        middles = np.asarray(middles, float)
+        vertices = (middles[:, None] + corners).reshape(-1, 3)
+        self.mesh(vertices, np.concatenate([triangles + 8 * i for i in range(len(middles))]), rgba)
+
+    def mesh(self, vertices, faces, rgba) -> None:
+        """Any shape made of triangles, for looks only."""
+        self._count += 1
+        mesh = f"{self.name}_mesh{self._count}"
         ET.SubElement(
             self.asset,
             "mesh",

@@ -5,6 +5,7 @@ Positions are in metres from the middle of the table top, seen from the user's c
 """
 
 from dataclasses import dataclass
+from math import cos, hypot, pi, radians, sin
 
 TABLE_SIZE = (1.0, 1.8, 0.05)  # depth, width, thickness
 TABLE_HEIGHT = 0.8  # table top above the floor
@@ -23,6 +24,59 @@ BIN_CENTRE = (-0.30, 0.10)
 BIN_RADIUS, BIN_HEIGHT = 0.085, 0.20
 CONTAINERS_FRONT = TUB_CENTRE[0] + TUB_SIZE[0] / 2  # nothing may start behind this line
 
+# Arranged like the photos of real home desks we looked at: the laptop set back and turned towards the chair, the
+# lamp leaning in from a back corner, tidy things along the edges, and open table in front of the user.
+FIXED = ("laptop", "lamp")  # these stay where they are; nothing picks them up
+LAPTOP = (0.04, 0.28, radians(-12))  # x, y, turn. Beside the passing place, not on it
+LAPTOP_SIZE = (0.215, 0.304, 0.011)  # depth, width, thickness when shut: a 13-inch laptop
+SCREEN_TILT = radians(20)  # how far the open screen leans back from upright
+LAMP = (-0.40, -0.80)
+LAMP_SWITCH = (-0.20, -0.82, 0.018)  # on its cord: the lamp hangs over its own base, where no hand fits
+RACK = (-0.02, -0.26)  # holds the iPad in front and the notebook behind, on edge and facing the user
+RACK_SIZE = (0.14, 0.25, 0.07)
+RACK_FLOOR = 0.006
+# The two are about equally tall: the palm is so wide that it would hit a neighbour that stood higher.
+RACK_SLOT = 0.044  # the slots are this far either side of its middle. Open fingers reach 6.7 cm out from what they grip
+
+
+@dataclass(frozen=True)
+class Footprint:
+    """A rectangle on the table that is always taken."""
+
+    x: float
+    y: float
+    depth: float
+    width: float
+    turn: float = 0.0
+
+    def distance(self, x: float, y: float) -> float:
+        """From a point on the table to the nearest edge, or 0 inside."""
+        dx, dy, c, s = x - self.x, y - self.y, cos(self.turn), sin(self.turn)
+        along, across = c * dx + s * dy, c * dy - s * dx
+        return hypot(max(abs(along) - self.depth / 2, 0), max(abs(across) - self.width / 2, 0))
+
+
+def _laptop_footprint() -> Footprint:
+    (x, y, turn), (depth, width, _) = LAPTOP, LAPTOP_SIZE
+    overhang = depth * sin(SCREEN_TILT)  # the screen leans out behind the keyboard
+    return Footprint(
+        x - overhang / 2 * cos(turn), y - overhang / 2 * sin(turn), depth + overhang, width, turn
+    )
+
+
+TAKEN = (_laptop_footprint(), Footprint(*RACK, *RACK_SIZE[:2]), Footprint(*LAMP, 0.15, 0.15))
+
+# Things that always start tidy, in a place of their own: x, y, height of what they stand on, turn. Dinner things
+# are in the front left corner, office things on the right. Everything else starts scattered in START_AREA.
+HOMES: dict[str, tuple[float, float, float, float]] = {
+    "ipad": (RACK[0] + RACK_SLOT, RACK[1], RACK_FLOOR, pi / 2),
+    "notebook": (RACK[0] - RACK_SLOT, RACK[1], RACK_FLOOR, pi / 2),
+    "utensil_cup": (0.42, -0.83, 0.0, 0.0),
+    "napkins": (0.40, -0.68, 0.0, 0.0),
+    "pencil_cup": (-0.38, 0.80, 0.0, 0.0),
+    "charger": (0.42, 0.80, 0.0, pi),
+}
+
 
 @dataclass(frozen=True)
 class Spot:
@@ -32,6 +86,17 @@ class Spot:
     position: tuple[float, float, float]  # the surface an object rests on, or the rim it drops past
     arms: tuple[str, ...]  # arms that must be able to reach it
     description: str
+    # Room for two small things: they go this far (x, y) either side of the middle. None means room for one.
+    pair: tuple[float, float] | None = None
+    angled: float = (
+        0.0  # degrees: in the back corners, things are turned to face the chair and not straight ahead
+    )
+    put_away: bool = False  # things here are out of use: books stand up instead of lying open to be read
+    any_way_round: bool = False  # nobody looks at things here, so it doesn't matter how they face
+    # Where the middle of a book goes, measured from the middle of the spot. In the very centre of the table neither
+    # arm can tip a book down flat, but the right arm can do it a little to the right, and the left arm as far to the
+    # left. On the side spots, a book goes a little closer to the middle, so that a hand can get behind it later.
+    book: tuple[float, float] = (0.0, 0.0)
 
     @property
     def is_container(self) -> bool:
@@ -39,43 +104,114 @@ class Spot:
         return self.position[2] > 0
 
 
+SIDE, BACK = (0.0, 0.075), (0.075, 0.0)  # two things beside each other, or one behind the other
+SMALL = 0.066  # objects that fit inside a circle of this radius can share a spot
+
 SPOTS: dict[str, Spot] = {
     spot.name: spot
     for spot in (
         # In front of the user: things they are about to use.
         Spot("table_left", (0.30, -0.22, 0.0), ("left",), "in front of the user, to the left"),
-        Spot("table_centre", (0.30, 0.0, 0.0), ARMS, "right in front of the user"),
+        Spot("table_centre", (0.30, 0.0, 0.0), ARMS, "right in front of the user", book=(-0.04, 0.05)),
         Spot("table_right", (0.30, 0.22, 0.0), ("right",), "in front of the user, to the right"),
         # Beside the user: close by but out of the way.
-        Spot("left_side", (0.36, -0.46, 0.0), ("left",), "close by on the left, out of the way"),
-        Spot("right_side", (0.36, 0.46, 0.0), ("right",), "close by on the right, out of the way"),
+        Spot(
+            "left_side",
+            (0.36, -0.46, 0.0),
+            ("left",),
+            "close by on the left, out of the way",
+            SIDE,
+            book=(0.0, 0.05),
+        ),
+        Spot(
+            "right_side",
+            (0.36, 0.46, 0.0),
+            ("right",),
+            "close by on the right, out of the way",
+            SIDE,
+            book=(0.0, -0.05),
+        ),
         # The back row: things put away.
-        Spot("back_left_corner", (-0.32, -0.60, 0.0), ("left",), "put away at the back, far left"),
-        Spot("back_left", (-0.32, -0.35, 0.0), ("left",), "put away at the back, on the left"),
-        Spot("back_right", (-0.32, 0.35, 0.0), ("right",), "put away at the back, on the right"),
-        Spot("back_right_corner", (-0.32, 0.60, 0.0), ("right",), "put away at the back, far right"),
+        Spot(
+            "back_left_corner",
+            (-0.32, -0.60, 0.0),
+            ("left",),
+            "put away at the back, far left",
+            BACK,
+            angled=30,
+            put_away=True,
+        ),
+        Spot(
+            "back_left",
+            (-0.32, -0.35, 0.0),
+            ("left",),
+            "put away at the back, on the left",
+            BACK,
+            put_away=True,
+        ),
+        Spot(
+            "back_right",
+            (-0.32, 0.35, 0.0),
+            ("right",),
+            "put away at the back, on the right",
+            BACK,
+            put_away=True,
+        ),
+        Spot(
+            "back_right_corner",
+            (-0.32, 0.60, 0.0),
+            ("right",),
+            "put away at the back, far right",
+            BACK,
+            angled=-30,
+            put_away=True,
+        ),
         Spot("dish_tub", (*TUB_CENTRE, TUB_SIZE[2]), ("left",), "tub, only for dirty dishes"),
         Spot("trash_bin", (*BIN_CENTRE, BIN_HEIGHT), ("right",), "bin, only for things being thrown away"),
     )
 }
 
 
-# Where one arm sets something down for the other to pick up, best first. "middle" is not in SPOTS because
-# it has to stay clear: the agent never gets to choose it.
-PASSING = ("middle", "table_centre")
-PLACES = SPOTS | {"middle": Spot("middle", (-0.05, 0.0, 0.0), ARMS, "for passing things between the arms")}
+# Where one arm sets something down for the other to pick up, best first. They are not in SPOTS: the agent never
+# gets to choose them. "middle" has to stay clear; "front_middle" is table_centre, used only in passing.
+PASSING = ("middle", "front_middle")
+PLACES = SPOTS | {
+    name: Spot(name, position, ARMS, "for passing things between the arms", any_way_round=True)
+    for name, position in (("middle", (-0.05, 0.0, 0.0)), ("front_middle", SPOTS["table_centre"].position))
+}
 
 
-def release_points(spot: str) -> list[tuple[float, float, float]]:
-    """Where the hand may go to put something on a spot: its middle, or for the tub the middle of each quarter.
+def release_points(spot: str, radius: float = 0.0, lying: bool = False) -> list[tuple[float, float, float]]:
+    """Where the hand may go to put something this big on a spot, best first.
 
-    Anything standing in the middle of the tub would leave no room beside it. Quarters hold four things.
+    Usually that is its middle. For the tub it is the middle of each quarter, because anything standing in the
+    middle of the tub would leave no room beside it. In the same way, small things go to one side of the spots
+    that have room for two. A book that is laid down (`lying`) has a place of its own.
     """
     x, y, z = PLACES[spot].position
+    if lying:
+        dx, dy = PLACES[spot].book
+        return [
+            (x + dx, y + side * dy, z) for side in ((1, -1) if PLACES[spot].arms == ARMS and dy else (1,))
+        ]
+    if PLACES[spot].pair and radius <= SMALL:
+        dx, dy = PLACES[spot].pair
+        return [(x - dx, y - dy, z), (x + dx, y + dy, z)]
     if spot != "dish_tub":
         return [(x, y, z)]
     dx, dy = TUB_SIZE[0] / 4 - 0.004, TUB_SIZE[1] / 4 - 0.004  # the walls are 8 mm thick
     return [(x + i * dx, y + j * dy, z) for i, j in ((-1, -1), (1, 1), (-1, 1), (1, -1))]
+
+
+def off_by(spot: str, position, radius: float = 0.0, lying: bool = False) -> float:
+    """How far an object of this size is from the nearest place on the spot where it could belong.
+
+    The very middle always counts, even where small things are normally put to one side of it.
+    """
+    places = release_points(spot, radius, lying)
+    if not lying:
+        places.append(PLACES[spot].position)
+    return min(hypot(position[0] - x, position[1] - y) for x, y, _ in places)
 
 
 def opening(spot: str) -> float:
@@ -97,9 +233,12 @@ def is_inside(spot: str, position) -> bool:
 # an arm can't fold up tightly enough to reach down next to itself.
 START_AREA = ((0.10, 0.42), (-0.46, 0.46))
 TOO_CLOSE = 0.30
+BESIDE_FURNITURE = 0.04  # room for a finger between a loose object and the laptop or the rack
 
 
-def can_start_at(x: float, y: float) -> bool:
+def can_start_at(x: float, y: float, radius: float = 0.0) -> bool:
+    """May something this big start here? Not off the area, beside an arm's base, or against the laptop or rack."""
     (x0, x1), (y0, y1) = START_AREA
     clear = all((x - bx) ** 2 + (y - by) ** 2 >= TOO_CLOSE**2 for bx, by in ARM_BASE.values())
+    clear = clear and all(place.distance(x, y) >= radius + BESIDE_FURNITURE for place in TAKEN)
     return x0 <= x <= x1 and y0 <= y <= y1 and clear

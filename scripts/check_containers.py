@@ -17,7 +17,7 @@ from check_pick import WORKERS, fresh_table
 
 from ancilla import layout as L
 from ancilla.mover import Mover
-from ancilla.objects import OBJECTS
+from ancilla.objects import FIRST_FIVE
 from ancilla.scene import random_start
 
 THINGS = ("mug", "pill_bottle", "can")
@@ -25,7 +25,7 @@ THINGS = ("mug", "pill_bottle", "can")
 
 def fill(job) -> dict:
     container, order, seed = job
-    env = fresh_table(tuple(OBJECTS))
+    env = fresh_table(FIRST_FIVE)
     for name, (x, y, turn) in random_start(env.object_names, np.random.default_rng(seed)).items():
         env.place(name, (x, y, 0.001), turn)
     mover, said = Mover(env), []

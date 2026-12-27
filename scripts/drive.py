@@ -21,6 +21,7 @@ from pathlib import Path
 from ancilla import layout as L
 from ancilla.arms import Arms, Result
 from ancilla.mover import Mover
+from ancilla.objects import FIRST_FIVE
 from ancilla.scene import TableScene, hide_collision_shapes
 
 OUTPUTS = Path(__file__).resolve().parent.parent / "outputs"
@@ -153,7 +154,7 @@ def save(mover: Mover) -> None:
     import imageio.v2 as imageio
 
     OUTPUTS.mkdir(exist_ok=True)
-    arms, path, ticks = mover.arms, OUTPUTS / "step3b.mp4", 0
+    arms, path, ticks = mover.arms, OUTPUTS / "desk.mp4", 0
     with imageio.get_writer(path, fps=25, macro_block_size=16) as video:
 
         def film() -> None:
@@ -187,7 +188,8 @@ if __name__ == "__main__":
     parser.add_argument("--save", action="store_true")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
-    env = TableScene(seed=args.seed)
+    # The first five, because it can move most of those, and everything that has a home, for a real desk.
+    env = TableScene((*FIRST_FIVE, *L.HOMES), seed=args.seed)
     env.reset()
     if args.save:
         for name, x, y, turn in (

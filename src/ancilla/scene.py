@@ -10,8 +10,9 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from . import furniture
 from . import layout as L
-from .objects import OBJECTS, add_object
+from .objects import OBJECTS, Rest, add_object
 from .shapes import Shapes, fmt
 
 ROBOT = Path(__file__).resolve().parents[2] / "robot" / "franka_emika_panda" / "panda.xml"
@@ -31,11 +32,14 @@ CAMERAS = {  # name: (position, point it looks at), measured from the middle of 
 
 
 class TableScene:
-    """Two arms, a table against a wall, a dish tub, a bin and the objects."""
+    """Two arms, a table against a wall, a dish tub, a bin, a laptop, a lamp, a rack and the objects.
 
-    def __init__(self, objects: tuple[str, ...] = tuple(OBJECTS), seed: int | None = None):
-        self.object_names = tuple(objects)
+    Without a list of objects, it is a lived-in desk: everything that has a home, and a few loose things.
+    """
+
+    def __init__(self, objects: tuple[str, ...] | None = None, seed: int | None = None):
         self.rng = np.random.default_rng(seed)
+        self.object_names = lived_in_desk(self.rng) if objects is None else tuple(objects)
         self.model = self._build()
         self.data = mujoco.MjData(self.model)
         self._renderers: dict[tuple[int, int], mujoco.Renderer] = {}
@@ -49,6 +53,7 @@ class TableScene:
         self._add_cameras()
         self._add_table()
         self._add_containers()
+        self._add_furniture()
         for name in self.object_names:
             add_object(name, self._world, self._asset)
         spec = mujoco.MjSpec.from_string(ET.tostring(root, encoding="unicode"))
@@ -74,8 +79,9 @@ class TableScene:
                 xyaxes=fmt([*right, *np.cross(back, right)]),
             )
 
-    def _static(self, name: str, x: float, y: float, z: float = L.TABLE_HEIGHT) -> Shapes:
-        body = ET.SubElement(self._world, "body", name=name, pos=fmt((x, y, z)))
+    def _static(self, name: str, x: float, y: float, z: float = L.TABLE_HEIGHT, turn: float = 0.0) -> Shapes:
+        quat = fmt((np.cos(turn / 2), 0, 0, np.sin(turn / 2)))
+        body = ET.SubElement(self._world, "body", name=name, pos=fmt((x, y, z)), quat=quat)
         return Shapes(body, self._asset)
 
     def _add_table(self) -> None:
@@ -110,10 +116,19 @@ class TableScene:
         trash.collide("cylinder", (base, 0.003), (0, 0, 0.003), 0.1)
         trash.ring((base + r) / 2 - 0.002, 0, h, 0.004, 0.1, lean=np.arctan2(r - base, h))
 
+    def _add_furniture(self) -> None:
+        x, y, turn = L.LAPTOP
+        furniture.laptop(self._static("laptop", x, y, turn=turn))
+        furniture.lamp(self._static("lamp", *L.LAMP))
+        furniture.rack(self._static("rack", *L.RACK))
+
     # --- starting a run -------------------------------------------------------------------------
 
     def reset(self) -> None:
-        """Arms back to rest and the objects somewhere new. Make a new Mover or Arms afterwards."""
+        """Arms back to rest, tidy things in their homes and loose ones somewhere new.
+
+        Make a new Mover or Arms afterwards.
+        """
         mujoco.mj_resetData(self.model, self.data)
         for side in L.ARMS:
             for k, angle in enumerate(HOME, start=1):
@@ -121,6 +136,9 @@ class TableScene:
             for k in (1, 2):
                 self.data.joint(f"{side}/finger_joint{k}").qpos = FINGERS_OPEN
             self.data.actuator(f"{side}/fingers").ctrl = FINGERS_OPEN
+        for name in set(self.object_names) & set(L.HOMES):
+            x, y, z, turn = L.HOMES[name]
+            self.place(name, (x, y, z + 0.001), turn)
         for name, (x, y, turn) in random_start(self.object_names, self.rng).items():
             self.place(name, (x, y, 0.001), turn)
         mujoco.mj_forward(self.model, self.data)
@@ -129,6 +147,14 @@ class TableScene:
         """Put an object somewhere instantly (for setting up a scene, never for the arms to cheat with)."""
         x, y, z = position
         self.set_pose(name, [x, y, z + L.TABLE_HEIGHT, np.cos(turn / 2), 0, 0, np.sin(turn / 2)])
+
+    def lay(self, name: str, position, rest: Rest) -> None:
+        """Like place(), but resting any way: its middle goes above this point, its lowest side on it."""
+        quat = np.zeros(4)
+        mujoco.mju_mat2Quat(quat, rest.rotation().ravel())
+        self.set_pose(name, [0, 0, L.TABLE_HEIGHT, *quat])
+        x, y, z = np.asarray(position, float) - (*self.middle(name)[:2], self.bottom(name))
+        self.set_pose(name, [x, y, z + L.TABLE_HEIGHT, *quat])
 
     def set_pose(self, name: str, pose) -> None:
         """Like place(), but leaning any way: position from the floor, then a rotation quaternion."""
@@ -146,6 +172,25 @@ class TableScene:
         """Which way an object's own x axis points, in radians anticlockwise seen from above."""
         rotation = self.data.body(name).xmat.reshape(3, 3)
         return float(np.arctan2(rotation[1, 0], rotation[0, 0]))
+
+    def rotation(self, name: str) -> np.ndarray:
+        """An object's rotation matrix: the columns are where its own x, y and z axes point."""
+        return self.data.body(name).xmat.reshape(3, 3).copy()
+
+    def middle(self, name: str) -> np.ndarray:
+        """The middle of an object, from the table centre. Unlike its origin, this stays put when it lies down."""
+        centre = self.rotation(name) @ (0, 0, OBJECTS[name].height / 2)
+        return self.data.body(name).xpos - (0, 0, L.TABLE_HEIGHT) + centre
+
+    def bottom(self, name: str) -> float:
+        """How high its lowest solid point is above the table."""
+        lowest = np.inf
+        for g in np.flatnonzero(self.model.geom_bodyid == self.model.body(name).id):
+            if self.model.geom_contype[g]:
+                middle, half = self.model.geom_aabb[g][:3], self.model.geom_aabb[g][3:]
+                down = self.data.geom_xmat[g].reshape(3, 3)[2]
+                lowest = min(lowest, self.data.geom_xpos[g][2] + down @ middle - np.abs(down) @ half)
+        return float(lowest - L.TABLE_HEIGHT)
 
     def picture(self, camera: str = "user", width: int = 1280, height: int = 800) -> np.ndarray:
         renderer = self._renderers.get((width, height))
@@ -187,6 +232,7 @@ ROOM = """
   </visual>
   <asset>
     <material name="wood" rgba="0.80 0.64 0.45 1" specular="0.15" shininess="0.2"/>
+    <material name="walnut" rgba="0.36 0.25 0.18 1" specular="0.15" shininess="0.2"/>
     <material name="paint" rgba="0.80 0.83 0.82 1" specular="0" shininess="0"/>
     <texture name="planks" type="2d" builtin="checker" rgb1="0.46 0.43 0.40" rgb2="0.43 0.40 0.37"
       width="256" height="256"/>
@@ -231,8 +277,18 @@ def _panda() -> mujoco.MjSpec:
     return panda
 
 
+LOOSE = tuple(name for name in OBJECTS if name not in L.HOMES)  # these start scattered over the front
+
+
+def lived_in_desk(rng: np.random.Generator, loose: int = 7) -> tuple[str, ...]:
+    """Everything that has a home, and a random few of the rest: all of them at once would leave no room."""
+    chosen = set(rng.choice(LOOSE, loose, replace=False))
+    return tuple(name for name in OBJECTS if name in L.HOMES or name in chosen)
+
+
 def random_start(names, rng: np.random.Generator) -> dict[str, tuple[float, float, float]]:
-    """Pick a random (x, y, turn) for each object so that none overlap."""
+    """Pick a random (x, y, turn) for each loose object so that none overlap. Those with a home are left out."""
+    names = [name for name in names if name not in L.HOMES]
     (x0, x1), (y0, y1) = L.START_AREA
     for _ in range(1000):
         placed: dict[str, tuple[float, float, float]] = {}
@@ -243,7 +299,7 @@ def random_start(names, rng: np.random.Generator) -> dict[str, tuple[float, floa
                 in_front = x - OBJECTS[name].radius >= L.CONTAINERS_FRONT + gap
                 if (
                     in_front
-                    and L.can_start_at(x, y)
+                    and L.can_start_at(x, y, OBJECTS[name].radius)
                     and all(
                         np.hypot(x - px, y - py) > OBJECTS[name].radius + OBJECTS[other].radius + gap
                         for other, (px, py, _) in placed.items()

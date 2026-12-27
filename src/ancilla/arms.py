@@ -89,6 +89,7 @@ class _Arm:
         self.finger_bodies = [f"{name}/left_finger", f"{name}/right_finger"]
         data.ctrl[self.finger_motor] = FINGERS_OPEN
         self.load: int | None = None  # the body it is holding up, if any
+        self.pushing = np.zeros(3)  # the force it has to push something along with, in newtons
         self.legs: list[_Leg] = []
         self.leg_started = 0.0
         self.behind_since: float | None = None
@@ -226,6 +227,15 @@ class Arms:
         """Allow for an object's weight from now until the fingers open. Without this the hand sags."""
         self.arms[name].load = self.model.body(thing).id
 
+    def lean_on(self, name: str, thing: str | None, direction=(0.0, 0.0, 0.0)) -> None:
+        """Push along this direction hard enough to slide an object over the table, or stop doing so with None.
+
+        Without this, the wrist gives way near the arm's own base. It allows for a little less than the real
+        friction, so that the arm never shoves anything by itself.
+        """
+        weight = 0.0 if thing is None else -self.model.opt.gravity[2] * self.model.body(thing).mass[0]
+        self.arms[name].pushing = 0.9 * weight * np.asarray(direction, float)
+
     def pinching(self, name: str) -> set[str]:
         """Names of the loose objects that both fingers are touching right now."""
         arm, touched = self.arms[name], [set(), set()]
@@ -273,6 +283,10 @@ class Arms:
         carry = self.data.qfrc_bias[arm.dofs] - self.data.qfrc_passive[arm.dofs]  # gravity, spin, joint drag
         if arm.load is not None:
             carry = carry + self._weight_of(arm)
+        if arm.pushing.any():
+            jac = np.zeros((3, self.model.nv))
+            mujoco.mj_jacSite(self.model, self.data, jac, None, arm.solver.site)
+            carry = carry + jac[:, arm.dofs].T @ arm.pushing
         self.data.ctrl[arm.motors] = np.clip(inertia @ wanted + carry, -arm.limits, arm.limits)
 
     def _weight_of(self, arm: _Arm) -> np.ndarray:
