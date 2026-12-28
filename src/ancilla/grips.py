@@ -16,6 +16,7 @@ import mujoco
 import numpy as np
 
 from .objects import OBJECTS, add_object
+from .reach import hand_down
 
 WIDEST = 0.076  # the fingers open 8 cm; leave 2 mm either side
 PALM = 0.034  # an object may stick up this far above the grip point: the palm is 2 mm further...
@@ -25,6 +26,10 @@ LOWEST = 0.006  # the fingertips end 4.4 mm below the grip point, and mustn't sc
 TOUCHES = 0.0015  # parts of the surface this much further in still count as touched
 ENOUGH = 0.6  # at least this share of each fingertip has to touch
 FAR = 0.3
+INNER_FINGER = (
+    0.05  # the hollow must be at least this wide from its middle, for the open finger that goes inside
+)
+THINNEST_WALL = 0.002
 HOLLOW = 0.02  # how far off the middle to look for a grip
 
 
@@ -37,6 +42,19 @@ class Grip:
     # The direction they close along, in radians from the object's own x axis. None means any, for round things.
     across: float | None = None
     offset: tuple[float, float] = (0.0, 0.0)  # from the object's middle, in its own x and y
+    # Held by a wall that leans outwards, a thing tips until that wall is flat against the fingertips: this far, in radians.
+    droop: float = 0.0
+
+    @property
+    def hand(self) -> np.ndarray:
+        """How the hand is turned, seen from the object it holds."""
+        down, c, s = hand_down(self.across or 0.0), np.cos(self.droop), np.sin(self.droop)
+        if not self.droop:
+            return down
+        out = np.array([np.cos(self.across), np.sin(self.across), 0.0])
+        up, aside = np.array([0.0, 0.0, 1.0]), np.array([-out[1], out[0], 0.0])
+        tips = np.outer(c * out + s * up, out) + np.outer(aside, aside) + np.outer(c * up - s * out, up)
+        return tips.T @ down
 
 
 @cache
@@ -59,6 +77,22 @@ def solid_size(name: str) -> tuple[float, float, float]:
     centre = data.geom_xpos[solid] + np.einsum("gij,gj->gi", turned, middle)
     reach = np.einsum("gij,gj->gi", np.abs(turned), half)
     return tuple(float(v) for v in (centre + reach).max(0) - (centre - reach).min(0))
+
+
+def lowest(name: str, rotation: np.ndarray) -> float:
+    """How far below the object's origin its solid shape reaches when it is turned like this: 0 if standing, else negative."""
+    model, data = _alone(name)
+    down = []
+    for g in np.flatnonzero(model.geom_contype):
+        up = (rotation @ data.geom_xmat[g].reshape(3, 3))[
+            2
+        ]  # the shape's own x, y and z: how far each goes up
+        middle, size = (rotation @ data.geom_xpos[g])[2], model.geom_size[g]
+        if model.geom_type[g] == mujoco.mjtGeom.mjGEOM_CYLINDER:
+            down.append(middle - size[0] * np.hypot(up[0], up[1]) - size[1] * abs(up[2]))
+        else:
+            down.append(middle - np.abs(up) @ size)
+    return float(min(down))
 
 
 def _surface(name: str, along: np.ndarray, starts: np.ndarray) -> np.ndarray:
@@ -103,6 +137,39 @@ def _try(name: str, angle: float, height: float, aside: float) -> tuple[float, G
     return score, Grip(round(height, 4), float(width), float(angle), (float(offset[0]), float(offset[1])))
 
 
+def _try_rim(name: str, angle: float, height: float) -> tuple[float, Grip] | None:
+    """The grip on the wall of something hollow, one finger inside and one outside, on this side of its middle."""
+    along, side = np.array([np.cos(angle), np.sin(angle), 0]), np.array([-np.sin(angle), np.cos(angle), 0])
+    tall = np.linspace(-PAD_BELOW + 0.0005, PAD_ABOVE, 5)
+    pad = np.array([side * s + (0, 0, height + z) for s in np.linspace(-PAD_HALF, PAD_HALF, 5) for z in tall])
+    outside = _surface(name, along, pad)
+    inside = FAR - _surface(name, -along, pad + FAR * along)  # looking outwards from the middle
+    if np.isnan(outside).any() or np.isnan(inside).any() or inside.min() < INNER_FINGER:
+        return None
+    width, middle = outside.max() - inside.min(), (outside.max() + inside.min()) / 2
+    if (
+        width > WIDEST or (outside - inside).min() < THINNEST_WALL
+    ):  # both rays end at the same place: it is solid
+        return None
+    column = outside.reshape(5, 5).max(axis=0)  # from the bottom of the fingertip to its top
+    lean = float(np.arctan2(column[-1] - column[0], tall[-1] - tall[0]))
+    tight = max(OBJECTS[name].height - height - ROOMY, 0)
+    offset = along * middle
+    grip = Grip(round(height, 4), float(width), float(angle), (float(offset[0]), float(offset[1])), lean)
+    return -abs(lean) - 30 * tight - 4 * width, grip
+
+
+def _rim_grips(name: str, heights: np.ndarray) -> tuple[Grip, ...]:
+    """Ways to hold something too wide for the fingers by its rim, all round it, best first."""
+    found = []
+    for degrees in range(0, 360, 30):
+        here = [_try_rim(name, np.radians(degrees), float(h)) for h in heights]
+        if any(here):
+            found.append(max(filter(None, here), key=lambda one: one[0]))
+    found.sort(key=lambda one: -round(one[0], 3))
+    return tuple(grip for _, grip in found)
+
+
 @cache
 def grips(name: str) -> tuple[Grip, ...]:
     """Ways to hold an object, best first. Empty if there are none, such as for things that are too wide."""
@@ -119,7 +186,7 @@ def grips(name: str) -> tuple[Grip, ...]:
                 break  # nearest to the middle is best
     found.sort(key=lambda one: -one[0])
     if not found:
-        return ()
+        return _rim_grips(name, heights)
     best = found[0][1]
     round_about = len(found) == 12 and np.ptp([grip.width for _, grip in found]) < 0.001
     if round_about and np.hypot(*best.offset) < 0.001:

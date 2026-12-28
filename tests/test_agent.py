@@ -9,7 +9,8 @@ import pytest
 from ancilla import layout as L
 from ancilla.agent import PROMPT, Agent
 from ancilla.desk import FACTS, HOME_PLACES, FakeDesk, in_words
-from ancilla.objects import FIRST_FIVE, OBJECTS
+from ancilla.grips import solid_size
+from ancilla.objects import FIRST_FIVE, OBJECTS, is_book
 from ancilla.scene import TableScene
 from ancilla.simdesk import SimDesk
 
@@ -52,10 +53,10 @@ def test_a_paid_key_is_refused(monkeypatch):
 
 
 def test_looking_tells_what_state_things_are_in():
-    text = use(Agent(FakeDesk((*FIRST_FIVE, "ipad"))), "look")
+    text = use(Agent(FakeDesk((*FIRST_FIVE, "ipad", "napkins"))), "look")
     assert "mug: a mug, half full of coffee. Loose on the table." in text
     assert "ipad: an iPad. In its usual place, in the rack." in text
-    assert "can't pick this up" in next(line for line in text.splitlines() if "bowl" in line)
+    assert "can't pick this up" in next(line for line in text.splitlines() if "napkins:" in line)
     assert "laptop" in text
 
 
@@ -70,18 +71,60 @@ def test_a_move_is_reported_as_it_went():
 
 
 def test_fake_arms_keep_to_the_rules_of_the_real_ones():
-    desk = FakeDesk(("mug", "textbook", "novel", "can", "bowl", "gum", "eraser", "pill_bottle"))
+    desk = FakeDesk(("mug", "textbook", "novel", "can", "napkins", "gum", "eraser", "pill_bottle"))
     assert desk.put("textbook", "table_centre").ok
     assert desk.put("novel", "table_centre").reason == "table_centre is already taken by the textbook"
     assert desk.put("gum", "left_side").ok and desk.put("eraser", "left_side").ok  # room for two small things
     assert not desk.put("can", "left_side").ok
     assert not desk.put("novel", "left_side").ok
-    assert not desk.put("bowl", "table_left").ok
+    assert not desk.put("napkins", "table_left").ok
     assert not desk.put("textbook", "dish_tub").ok
-    assert not desk.put("laptop", "table_left").ok
+    assert not desk.put("lamp", "table_left").ok
+    assert not desk.put("laptop", "table_centre").ok  # the novel is there
     assert not desk.put("unicorn", "table_left").ok
     assert not desk.put("mug", "shelf").ok
     assert desk.put("textbook", "back_left").ok and desk.put("novel", "table_centre").ok  # free again
+    assert desk.put("novel", "back_left").ok  # books share the row
+    assert not desk.put("can", "back_left").ok
+    assert "only back_left" in desk.put("novel", "back_right").reason
+
+
+def test_the_laptop_can_be_moved_and_put_back():
+    desk = FakeDesk(("mug",))
+    assert desk.put("laptop", "table_centre").ok
+    assert "because of the laptop" in desk.put("mug", "table_centre").reason
+    assert not desk.put("laptop", "back_left").ok and not desk.put("mug", "usual_place").ok
+    assert desk.put("laptop", "usual_place").ok and desk.put("mug", "table_centre").ok
+
+
+def test_the_laptop_is_wider_than_its_spot():
+    desk = FakeDesk(("textbook", "candle", "gum"))
+    assert desk.put("laptop", "table_right").ok
+    assert "because of the laptop" in desk.put("textbook", "table_centre").reason
+    assert (
+        desk.put("candle", "right_side").ok and not desk.put("gum", "right_side").ok
+    )  # only one of the two places
+    assert desk.put("textbook", "table_left").ok
+
+
+def test_both_desks_describe_a_resting_place_alike():
+    desk = FakeDesk(("novel", "ipad"))
+    assert desk._where("novel", "back_left") == "On back_left, standing upright"
+    assert desk._where("novel", "table_left") == "On table_left, lying flat"
+    assert desk._where("ipad", "back_right") == "On back_right, standing on its edge"
+
+
+def test_books_are_as_tall_as_the_agent_is_told():
+    for thing in filter(is_book, OBJECTS):
+        told = re.search(r"(\d+) cm tall", FACTS[thing])
+        assert told and abs(solid_size(thing)[0] * 100 - int(told[1])) < 0.5, thing
+
+
+def test_the_agent_is_told_what_stands_next_to_what():
+    assert (
+        "back_left_corner, back_left, dish_tub, trash_bin, back_right, back_right_corner. Only neighbours"
+        in PROMPT
+    )
 
 
 def test_nothing_moves_after_a_stop():
@@ -140,10 +183,10 @@ def test_the_simulated_desk_says_where_things_are():
 
 
 def test_the_simulated_arms_answer_like_the_fake_ones():
-    env = TableScene(("can", "bowl"), seed=0)
+    env = TableScene(("can", "napkins"), seed=0)
     env.place("can", (0.30, -0.30, 0.0))
-    env.place("bowl", (0.30, 0.30, 0.0))
+    env.place("napkins", (0.30, 0.30, 0.0))
     agent = Agent(SimDesk(env))
-    assert use(agent, "move", object="bowl", spot="table_left").startswith("Not done")
+    assert use(agent, "move", object="napkins", spot="table_left").startswith("Not done")
     assert use(agent, "move", object="can", spot="back_left") == "Done: the can is on back_left."
     assert agent.desk.look()[0].spot == "back_left"

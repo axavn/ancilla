@@ -6,9 +6,10 @@ import pytest
 
 from ancilla import layout as L
 from ancilla.arms import Arms
-from ancilla.objects import FIRST_FIVE, OBJECTS
+from ancilla.flat import SQUARE
+from ancilla.objects import FIRST_FIVE, OBJECTS, is_book
 from ancilla.reach import ANGLE_TOLERANCE, POSITION_TOLERANCE, ArmSolver, hand_pointing, reach_spot
-from ancilla.scene import HOME, LOOSE, TableScene, lived_in_desk, random_start
+from ancilla.scene import HOME, LOOSE, TableScene, lived_in_desk, random_start, room_to_start
 
 GRIPPER_OPENING = 0.08
 
@@ -45,6 +46,8 @@ def test_objects_stand_still(loose):
             arms.tick()
         for name in env.object_names:
             position, lean = env.object_pose(name)
+            if is_book(name) and name not in L.HOMES:
+                lean = OBJECTS[name].lies.misses(env.rotation(name))[0]
             assert lean < 1, f"{name} leans {lean:.1f} degrees"
             assert np.linalg.norm(position - before[name]) < 0.004, f"{name} moved"
 
@@ -144,12 +147,12 @@ def test_random_starts_do_not_overlap_and_repeat():
         assert set(placed) == set(desk) - set(L.HOMES)
         names = list(placed)
         for name, (x, y, _) in placed.items():
-            assert all(place.distance(x, y) > OBJECTS[name].radius for place in L.TAKEN)
-            assert x - OBJECTS[name].radius > L.CONTAINERS_FRONT, f"{name} starts against the tub or bin"
+            assert all(place.distance(x, y) > room_to_start(name) for place in L.TAKEN)
+            assert x - room_to_start(name) > L.CONTAINERS_FRONT, f"{name} starts against the tub or bin"
         for i, a in enumerate(names):
             for b in names[i + 1 :]:
                 gap = np.hypot(placed[a][0] - placed[b][0], placed[a][1] - placed[b][1])
-                assert gap > OBJECTS[a].radius + OBJECTS[b].radius
+                assert gap > room_to_start(a) + room_to_start(b)
 
 
 def test_fingers_open_sideways(env, solvers):
@@ -182,3 +185,15 @@ def test_needed_spots_are_reachable(solvers, spot, arm):
     fingers = solver.data.site_xmat[solver.site].reshape(3, 3)[:, 2]
     assert np.arccos(np.clip(-fingers[2], -1, 1)) <= ANGLE_TOLERANCE + 1e-6
     assert not solver.touching()
+
+
+def test_loose_books_start_flat_and_straight_enough_to_be_pushed():
+    seen = 0
+    for seed in range(8):
+        env = TableScene(seed=seed)
+        env.reset()
+        for name in filter(is_book, set(env.object_names) - set(L.HOMES)):
+            lean, turned = OBJECTS[name].lies.misses(env.rotation(name))
+            assert lean < 1 and turned < SQUARE - 3
+            seen += 1
+    assert seen > 5

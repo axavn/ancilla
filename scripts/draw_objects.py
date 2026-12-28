@@ -41,14 +41,14 @@ def portrait(name: str) -> Image.Image:
 
 def main() -> None:
     OUTPUTS.mkdir(exist_ok=True)
-    names = [*L.FIXED, *L.HOMES, *(name for name in OBJECTS if name not in L.HOMES)]
+    names = ["laptop", *L.FIXED, *L.HOMES, *(name for name in OBJECTS if name not in L.HOMES)]
     rows = -(-len(names) // COLUMNS)
     sheet, font = Image.new("RGB", (TILE[0] * COLUMNS, TILE[1] * rows)), ImageFont.load_default(20)
     draw = ImageDraw.Draw(sheet)
     for i, name in enumerate(names):
         x, y = i % COLUMNS * TILE[0], i // COLUMNS * TILE[1]
         sheet.paste(portrait(name), (x, y))
-        note = "stays put" if name in L.FIXED else "has a home" if name in L.HOMES else "loose"
+        note = "stays put" if name in L.FIXED else "has a home" if name in ("laptop", *L.HOMES) else "loose"
         draw.rectangle((x, y + TILE[1] - 32, x + TILE[0], y + TILE[1]), fill="#1b1f24")
         draw.text((x + 10, y + TILE[1] - 28), f"{name}  ({note})", font=font, fill="white")
     sheet.save(OUTPUTS / "objects.png")

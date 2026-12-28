@@ -1,4 +1,4 @@
-"""The things that never move: the laptop, the lamp and the rack. Sizes and places are in layout.py."""
+"""The laptop, and the things that never move: the lamp and the rack. Sizes and places are in layout.py."""
 
 import numpy as np
 
@@ -11,7 +11,8 @@ ALUMINIUM, DARK, BLACK = (0.72, 0.74, 0.76, 1), (0.10, 0.11, 0.13, 1), (0.05, 0.
 def laptop(s: Shapes) -> None:
     """Open, with x from the hinge towards the user."""
     depth, width, thick = L.LAPTOP_SIZE
-    s.box((depth / 2, width / 2, thick / 2), (0, 0, thick / 2), rgba=ALUMINIUM)
+    # A real 13-inch laptop weighs about 1.3 kg, most of it in the base. Otherwise it would tip over backwards.
+    s.box((depth / 2, width / 2, thick / 2), (0, 0, thick / 2), mass=0.9, rgba=ALUMINIUM)
     rows, columns = np.linspace(-0.072, 0.004, 5), np.linspace(-0.125, 0.125, 14)
     s.show("box", (0.048, 0.136, 0.0003), (-0.034, 0, thick), rgba=(0.45, 0.46, 0.48, 1))
     s.blocks([(x, y, thick + 0.001) for x in rows for y in columns], (0.0080, 0.0082, 0.0008), DARK)

@@ -16,13 +16,13 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
-from check_pick import DISTURBED, WORKERS, judge
+from check_pick import DISTURBED, WORKERS, judge, makes_sense
 
 from ancilla import layout as L
 from ancilla.flat import SQUARE
 from ancilla.grips import grips
 from ancilla.mover import THINNEST, Mover
-from ancilla.objects import OBJECTS
+from ancilla.objects import OBJECTS, is_book
 from ancilla.scene import TableScene, lived_in_desk
 
 HOLD = 5.0  # seconds
@@ -78,7 +78,7 @@ def hold(job) -> dict:
 
 def carry_out(env: TableScene, thing: str, spot: str) -> dict:
     """Give the command and judge what really happened."""
-    before = {name: env.object_pose(name)[0].copy() for name in env.object_names}
+    before = {name: env.object_pose(name)[0].copy() for name in (*env.object_names, "laptop")}
     mover = Mover(env)
     result = mover.put(thing, spot)
     for _ in range(50):
@@ -100,6 +100,9 @@ def carry_out(env: TableScene, thing: str, spot: str) -> dict:
         "error": error,
         "turned": turned,
         "touched": touched,
+        "on_edge": is_book(thing)
+        and mover.posture(thing) == "standing on its edge"
+        and thing not in mover.holding.values(),
         "bumped": bumped,
         "seconds": result.seconds,
     }
@@ -115,6 +118,7 @@ def on_a_desk(job) -> dict:
     gaps = {
         spot: min(L.off_by(spot, other, OBJECTS[thing].radius) for other in others) for spot in OPEN_SPOTS
     }
+    gaps = {spot: gap for spot, gap in gaps.items() if makes_sense(thing, spot)}
     free = [spot for spot, gap in gaps.items() if gap > OBJECTS[thing].radius + 0.04]
     spot = str(rng.choice(free or [max(gaps, key=gaps.get)]))
     return {**carry_out(env, thing, spot), "seed": seed}
@@ -146,12 +150,15 @@ def show_moves(runs: list[dict]) -> bool:
             line += f" and turned {max(run['turned'] for run in done):.0f} degrees"
         print(line)
         for run in mine:
-            wrong = run["said"] != run["there"] or run["bumped"] or run["touched"] and not run["there"]
+            # A flat book that was stood up and then turned out to have no way on is no mistake, if it says so.
+            halfway = run["touched"] and not run["there"] and not run["said"] and run["on_edge"]
+            wrong = run["said"] != run["there"] or run["bumped"]
+            wrong = wrong or run["touched"] and not run["there"] and not halfway
             fine = fine and not wrong
             if wrong or not run["there"]:
                 start = f"from {run['from']} " if "from" in run else ""
                 print(
-                    f"    {'WRONG' if wrong else 'refused'}: seed {run['seed']}, {start}to {run['spot']}: "
+                    f"    {'WRONG' if wrong else 'stood up, then refused' if halfway else 'refused'}: seed {run['seed']}, {start}to {run['spot']}: "
                     f"{run['why']}" + (f"; bumped {run['bumped']}" if run["bumped"] else "")
                 )
     moved = sum(run["there"] for run in runs)
@@ -183,7 +190,11 @@ def main() -> int:
             (
                 thing,
                 place,
-                str(np.random.default_rng(100 * t + i).choice([s for s in OPEN_SPOTS if s != place])),
+                str(
+                    np.random.default_rng(100 * t + i).choice(
+                        [s for s in OPEN_SPOTS if s != place and makes_sense(thing, s)]
+                    )
+                ),
                 t,
             )
             for thing in things

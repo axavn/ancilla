@@ -1,11 +1,15 @@
-"""Plans how an arm gets from where it is to a spot: lift straight up, travel across, come straight down.
+"""Plans how an arm gets from where it is to a spot: rise straight up, find a way across, come straight down.
+
+The way across is found with A*: the shortest way for the hand, with everything else on the table as an obstacle.
 
 A path is a list of legs. Each leg is a list of joint poses, and the arm pauses between legs.
 """
 
+import heapq
 from collections.abc import Callable
-from itertools import pairwise
+from itertools import count, product
 
+import mujoco
 import numpy as np
 
 from .reach import (
@@ -25,6 +29,12 @@ TRAVEL_HEIGHT = 0.30  # the hand crosses the table at least this high, clear of 
 BACK_OUT = (0.09, 0.075, 0.06)  # how far the hand pulls back after laying something down, best first
 MOST_TILT = np.radians(20)  # while crossing with something in the hand. At 49 degrees the textbook slid out
 CHECK_EVERY = np.radians(2)  # test for bumps at least this often along the way
+
+RISE = 0.02  # going straight up is worked out in steps of this many metres
+STEP = 0.08  # A* looks at places this far apart...
+MOST_PLACES = 150  # ...and gives up after this many
+MOST_SWING = np.radians(60)  # no joint may turn further than this between two of them
+ROOM = ((-0.45, 0.60), (-0.75, 0.75), (0.10, 0.66))  # the hand stays inside this box: x, y and z ranges
 
 Legs = list[np.ndarray]
 Closing = tuple[float, ...] | None  # directions the fingers may close along; None means any
@@ -56,41 +66,81 @@ class Planner:
         closing: Closing = None,
         exact: bool = False,
         tip: Tip | None = None,
+        from_here: bool = False,
     ) -> Legs:
         """Legs from the current joint angles to `height` above a surface, crossing at `travel` height.
 
-        With a `tip`, a last leg tips over what the hand is holding.
+        With a `tip`, a last leg tips over what the hand is holding. `from_here` is explained at `way_down`.
         """
-        way = self.way_down(position, name, height, travel, closing, exact, tip)
+        begin = joints if from_here else None
+        way = self.way_down(position, name, height, travel, closing, exact, tip, begin=begin)
         last = np.array([pose.joints for pose in way])
         tipping = [np.array([pose.joints for pose in self._tipping(way[-1], tip)])] if tip else []
-        for climb in self._lifts(
-            last[0], travel
-        ):  # come down the whole way from travelling height, not just the end
-            whole = last if climb is None else np.concatenate([climb[::-1], last[1:]])
-            try:
-                return [*self._across(joints, whole[0], name, travel), whole, *tipping]
-            except NoPath:
-                continue
-        raise NoPath(f"the {self.arm} arm has no clear way to {name}")
+        climb = self._rise(last[0], travel, name)  # come down the whole way from there, not just the end
+        whole = np.concatenate([climb[::-1], last[1:]])
+        return [*self._across(joints, whole[0], name, travel), whole, *tipping]
 
     def home(self, joints: np.ndarray) -> Legs:
         return self._across(joints, HOME, "its resting pose")
 
     def up(self, joints: np.ndarray) -> Legs:
         """Straight up and out of the way."""
-        for lift in self._lifts(joints, TRAVEL_HEIGHT):
-            return [] if lift is None else [lift]
-        raise NoPath(f"the {self.arm} arm has no clear way up")
+        return _moving([self._rise(joints, TRAVEL_HEIGHT, "a place above it")])
 
     def cross(self, joints: np.ndarray, end: np.ndarray, name: str) -> Legs:
         """Lift and travel to some other pose."""
         return self._across(joints, end, name)
 
+    def onto(self, joints: np.ndarray, end: np.ndarray, name: str, travel: float = TRAVEL_HEIGHT) -> Legs:
+        """Travel to above some pose, then straight down into exactly that one."""
+        climb = self._rise(end, travel, name)
+        return [*self._across(joints, climb[-1], name, travel), climb[::-1]]
+
+    def lift_by(self, joints: np.ndarray, height: float) -> Legs:
+        """A little straight up, or down."""
+        position, rotation = self.solver.at(joints)
+        here = Reach(joints, 0.0, max(self.solver.room(joints), JOINT_MARGIN))
+        self.solver.ignored[:] = True
+        path = self.solver.straight_line(here, position, position + (0, 0, height), rotation, steps=2)
+        if path is None:
+            raise NoPath(f"the {self.arm} arm can't move straight up from there")
+        return [np.array([pose.joints for pose in path])]
+
+    def shift(self, joints: np.ndarray, by: np.ndarray) -> Legs:
+        """A few centimetres in a straight line, still holding something that stands on the table."""
+        self.solver.ignored |= self.solver.target
+        position, rotation = self.solver.at(joints)
+        here = Reach(joints, 0.0, max(self.solver.room(joints), JOINT_MARGIN))
+        path = self.solver.straight_line(here, position, position + by, rotation, steps=5)
+        if path is None:
+            raise NoPath(f"the {self.arm} arm can't move that way from there")
+        return [np.array([pose.joints for pose in path])]
+
+    def level(self, joints: np.ndarray, corner: np.ndarray, turn: np.ndarray, by: np.ndarray) -> Legs:
+        """Turn what is held about the corner it rests on, and then move it along the table."""
+        self.solver.ignored |= self.solver.target
+        position, rotation = self.solver.at(joints)
+        position, rotation = corner + turn @ (position - corner), turn @ rotation
+        levelled = self.solver.solve(joints, position, rotation)
+        path = None
+        if (
+            levelled
+            and not self.solver.touching()
+            and np.abs(levelled.joints - joints).max() < np.radians(20)
+        ):
+            path = self.solver.straight_line(levelled, position, position + by, rotation, steps=5)
+        if path is None:
+            raise NoPath(f"the {self.arm} arm can't move that way from there")
+        return [np.array([joints, *(pose.joints for pose in path)])]
+
     def back_up(self, joints: np.ndarray) -> Legs:
         """Straight up, away from an object that the open fingers are still touching or around."""
         self.solver.ignored |= self.solver.target
-        return self.up(joints)
+        legs = self.up(joints)
+        self.solver.ignored &= ~self.solver.target
+        if not self._free(legs[-1][-1] if legs else joints):  # not high enough to get away from it
+            raise self._blocked("a place above it", [joints])
+        return legs
 
     def back_off(self, joints: np.ndarray) -> Legs:
         """Pull the open fingers straight back off something they have just laid down, then go up."""
@@ -133,17 +183,21 @@ class Planner:
         exact: bool = False,
         tip: Tip | None = None,
         explain: bool = True,
+        begin: np.ndarray | None = None,
     ) -> list[Reach]:
         """The last stretch, straight down. Raises NoPath with the reason if there isn't one.
 
-        Only ways that the arm can also get to, crossing at `travel` height from its resting pose, count.
+        Only ways that the arm can also get to, crossing at `travel` height, count. It is taken to come from its resting
+        pose, or from `begin`. Something long that hangs from the hand needs that: the arm rests right above the rack,
+        where there is no room for a tall book, though it never has to go there with one.
         Finding out what is in the way takes as long as the search itself. Leave out `explain` if nobody will ask.
         """
         spot = tuple(round(float(v), 5) for v in position)
-        key = (*spot, round(height, 5), round(travel, 5), closing, exact, tip)
+        come_from = None if begin is None else tuple(round(float(v), 3) for v in begin)
+        key = (*spot, round(height, 5), round(travel, 5), closing, exact, tip, come_from)
 
         def good(way: list[Reach]) -> bool:
-            return self._from_rest(way, travel) and (tip is None or bool(self._tipping(way[-1], tip)))
+            return self._gets_to(way, travel, begin) and (tip is None or bool(self._tipping(way[-1], tip)))
 
         known = self._ways_down.get(key)
         if known and all(self._clear(pose.joints, 0.0) for pose in known) and good(known):
@@ -179,13 +233,14 @@ class Planner:
             )
         raise fail(f"the {self.arm} arm has no clear way to {name}")
 
-    def _from_rest(self, way: list[Reach], travel: float) -> bool:
-        """Can the arm get from its resting pose to the top of this way down?"""
-        start = way[0].joints
-        return any(
-            self._hop_is_clear(HOME, start if climb is None else climb[-1])
-            for climb in self._lifts(start, travel)
-        )
+    def _gets_to(self, way: list[Reach], travel: float, begin: np.ndarray | None) -> bool:
+        """Can the arm get to the top of this way down, from its resting pose or from `begin`?"""
+        try:
+            top = self._rise(way[0].joints, travel, "")[-1]
+            start = self._rise(HOME, 0.0, "") if begin is None else self._rise(begin, travel, "")
+            return self._around(start[-1], top) is not None
+        except NoPath:
+            return False
 
     def _what_is_in_the_way(
         self, search: Callable[[], list[Reach] | None], tip: Tip | None
@@ -206,56 +261,133 @@ class Planner:
         for pose in way:
             solver.at(pose.joints)
             hit.update(name for pair in solver.touching() for name in pair)
-        return sorted(hit & set(solver.owner[obstacles]))
+        names = {str(name) for name in solver.owner[obstacles]}
+        if found := sorted(hit & names):
+            return found
+        # Nothing is at the spot itself, so it is on the way there. Which one, if it alone were gone, would open it?
+        for name in sorted(names):
+            one = obstacles & (solver.owner == name)
+            before = solver.ignored[one].copy()
+            solver.ignored[one] = True
+            way = search()
+            solver.ignored[one] = before
+            if way:
+                found.append(name)
+        return found
 
     def _across(self, start: np.ndarray, end: np.ndarray, name: str, travel: float = TRAVEL_HEIGHT) -> Legs:
-        """Lift, then travel, straight there if nothing is in the way and by way of the resting pose if not."""
-        for lift in self._lifts(start, travel, leaving=True):
-            top = start if lift is None else lift[-1]
-            for stops in ([top, end], [top, HOME, end]):
-                hops = [np.array(hop) for hop in pairwise(stops)]
-                if all(self._hop_is_clear(*hop) for hop in hops):
-                    legs = ([] if lift is None else [lift]) + hops
-                    return [leg for leg in legs if np.abs(leg[-1] - leg[0]).max() > 1e-3]
-        raise NoPath(f"the {self.arm} arm has no clear way to {name}")
+        """Rise, then take the shortest way there."""
+        rise = self._rise(start, travel, name)
+        way = self._around(rise[-1], end)
+        if way is None:
+            straight = [rise[-1] + (end - rise[-1]) * t for t in np.linspace(0, 1, 20)]
+            raise self._blocked(name, straight)
+        return _moving([rise, *way])
 
-    def _lifts(self, start: np.ndarray, travel: float, leaving: bool = False):
-        """Ways to raise the hand before travelling, best first. None means travelling from where it is.
+    def _blocked(self, name: str, poses: list[np.ndarray]) -> NoPath:
+        """Says which loose things are close to the arm, or to what it carries, in these poses."""
+        solver, near = self.solver, set()
+        loose = set(solver.owner[solver.loose & ~solver.held & ~solver.target])
+        for joints in poses:
+            solver.at(joints)
+            near.update(str(thing) for pair in solver.touching(CLEARANCE) for thing in pair if thing in loose)
+        why = f" because of the {' and the '.join(sorted(near))}" if near else ""
+        return NoPath(f"the {self.arm} arm has no clear way to {name}{why}", sorted(near))
 
-        Straight up if possible. A stretched or tightly folded arm can't always do that, so when it is leaving, it
-        may also go up a little and then slant towards the resting position, or not go up first at all. The whole
-        way is checked for bumps. Never when coming down to something: the hand could sweep it off its place.
+    def _rise(self, start: np.ndarray, height: float, name: str) -> np.ndarray:
+        """Straight up to this height, and on until nothing is close any more.
+
+        A stretched or tightly folded arm can't always get that high. Then as high as it can, if nothing is close there.
         """
         position, rotation = self.solver.at(start)
-        if position[2] >= travel - 0.005:
-            yield None
-            return
-        here = Reach(start, 0.0, max(self.solver.room(start), JOINT_MARGIN))
-        for height in (travel, position[2] + 0.12, position[2] + 0.06):
-            path = self.solver.straight_line(here, position, (*position[:2], height), rotation)
-            if path is not None:
-                yield np.array([pose.joints for pose in path])
-        if not leaving:
-            return
-        if path is None:
-            path, height = [here], position[2]
-        towards = self.solver.at(HOME)[0][:2] - position[:2]
-        towards = towards / max(np.linalg.norm(towards), 1e-6)
-        for far in (0.10, 0.20):
-            end = (*(position[:2] + far * towards), max(travel, position[2] + 0.06))
-            slant = self.solver.straight_line(path[-1], (*position[:2], height), end, rotation)
-            if slant is not None:
-                yield np.array([pose.joints for pose in [*path, *slant[1:]]])
-        yield None
+        poses = [Reach(start, 0.0, max(self.solver.room(start), JOINT_MARGIN))]
+        while True:
+            if position[2] >= height - 0.005 and self._free(poses[-1].joints):
+                break
+            above = position + (0, 0, RISE)
+            # In steps of 1 cm: a stretched arm has to turn its joints a lot for each of them, and further looks like a flip.
+            step = self.solver.straight_line(poses[-1], position, above, rotation, steps=2)
+            if step is None or above[2] > ROOM[2][1]:
+                while poses and not self._free(poses[-1].joints):
+                    poses.pop()
+                break
+            poses += step[1:]
+            position = above
+        if not poses:
+            raise self._blocked(name, [start])
+        return np.array([pose.joints for pose in poses])
+
+    def _around(self, start: np.ndarray, end: np.ndarray) -> Legs | None:
+        """The shortest way for the hand from one pose to another, round everything that is in between.
+
+        This is A*, as drones use it. A drone is a point, but an arm has seven joints, and trying out every combination
+        of those would take forever. So it searches the places where the hand can be, on a grid in 3D. At each one it
+        works out the joints, and checks that neither the arm nor what it carries touches anything on the way there.
+        """
+        if self._hop_is_clear(start, end):
+            return [np.array([start, end])]
+        solver = self.solver
+        (begin, turned), (goal, wanted) = solver.at(start), solver.at(end)
+        turning = _turning(turned, wanted)
+        whole = max(float(np.linalg.norm(goal - begin)), 1e-6)
+        steps = [step for step in product((-1, 0, 1), repeat=3) if any(step)]
+        poses, came_from, order, looked = {}, {}, count(), 0
+        # Waiting: how long the whole way would be at least, how long it is up to here, the place, and the one before.
+        waiting = [(whole, next(order), 0.0, (0, 0, 0), None)]
+        while waiting and looked < MOST_PLACES:
+            _, _, so_far, here, before = heapq.heappop(waiting)
+            if here in poses:
+                continue
+            place = begin + STEP * np.array(here)
+            if before is None:
+                poses[here] = start
+            else:
+                looked += 1
+                hand = turning(1 - np.linalg.norm(goal - place) / whole)
+                pose = solver.solve(poses[before], place, hand)
+                if pose is None or pose.margin < JOINT_MARGIN:
+                    continue
+                if np.abs(pose.joints - poses[before]).max() > MOST_SWING or not self._free(pose.joints):
+                    continue
+                if not self._hop_is_clear(poses[before], pose.joints):
+                    continue
+                poses[here], came_from[here] = pose.joints, before
+                if self._hop_is_clear(pose.joints, end):
+                    way = [end, pose.joints]
+                    while here in came_from:
+                        here = came_from[here]
+                        way.append(poses[here])
+                    return self._straightened(way[::-1])
+            for step in steps:
+                there = tuple(a + b for a, b in zip(here, step, strict=True))
+                place = begin + STEP * np.array(there)
+                if there in poses or any(not lo <= v <= hi for v, (lo, hi) in zip(place, ROOM, strict=True)):
+                    continue
+                far = so_far + STEP * float(np.linalg.norm(step))
+                least = far + float(np.linalg.norm(goal - place))
+                heapq.heappush(waiting, (least, next(order), far, there, here))
+        return None
+
+    def _straightened(self, way: list[np.ndarray]) -> Legs:
+        """Leave out every stop that isn't needed to get past something."""
+        legs, at = [], 0
+        while at < len(way) - 1:
+            to = next(
+                k for k in range(len(way) - 1, at, -1) if k == at + 1 or self._hop_is_clear(way[at], way[k])
+            )
+            legs.append(np.array([way[at], way[to]]))
+            at = to
+        return legs
 
     def _hop_is_clear(self, a: np.ndarray, b: np.ndarray) -> bool:
         steps = int(np.ceil(np.abs(b - a).max() / CHECK_EVERY)) + 1
         # Every eighth point first, then the ones in between: a blocked way is found out sooner like that.
         order = [i for start in (0, 4, 2, 6, 1, 3, 5, 7) for i in range(start, steps, 8)]
-        return all(
-            self._clear(a + (b - a) * t, CLEARANCE) and self._level_enough()
-            for t in np.linspace(0, 1, steps)[order]
-        )
+        return all(self._free(a + (b - a) * t) for t in np.linspace(0, 1, steps)[order])
+
+    def _free(self, joints: np.ndarray) -> bool:
+        """Is nothing close to the arm like this, and would it hold on to what it carries?"""
+        return self._clear(joints, CLEARANCE) and self._level_enough()
 
     def _level_enough(self) -> bool:
         """In the pose just checked, is the hand upright enough for what it carries not to slide out?"""
@@ -265,3 +397,25 @@ class Planner:
     def _clear(self, joints: np.ndarray, clearance: float) -> bool:
         self.solver.at(joints)
         return not self.solver.touching(clearance)
+
+
+def _moving(legs: Legs) -> Legs:
+    """Without the legs that go nowhere."""
+    return [leg for leg in legs if np.abs(leg[-1] - leg[0]).max() > 1e-3]
+
+
+def _turning(begin: np.ndarray, end: np.ndarray) -> Callable[[float], np.ndarray]:
+    """The rotation of a hand that has done this part, 0 to 1, of the turn from one to the other."""
+    quat, twist = np.zeros(4), np.zeros(3)
+    mujoco.mju_mat2Quat(quat, (end @ begin.T).ravel())
+    mujoco.mju_quat2Vel(twist, quat, 1.0)
+    angle = float(np.linalg.norm(twist))
+    axis = twist / angle if angle > 1e-9 else np.array([0.0, 0.0, 1.0])
+
+    def at(part: float) -> np.ndarray:
+        turn, matrix = np.zeros(4), np.zeros(9)
+        mujoco.mju_axisAngle2Quat(turn, axis, angle * float(np.clip(part, 0, 1)))
+        mujoco.mju_quat2Mat(matrix, turn)
+        return matrix.reshape(3, 3) @ begin
+
+    return at

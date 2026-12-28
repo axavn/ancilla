@@ -367,12 +367,15 @@ class ObjectType:
     height: float
     stands: Rest  # required, so that no object can be added without saying how it should sit
     lies: Rest | None = None  # how it lies when it is out to be used, if that isn't how it stands
+    upright: Rest | None = None  # how it stands when it is put away, if that isn't how it stands: books only
 
 
-# How things face, seen from the chair. A book standing at the back shows a cover. In use it lies with its front
-# cover (its -y side) up, its spine on the left and the top of the page away from the user.
+# How things face, seen from the chair. A book that is put away stands as on a bookshelf: the top of the page up and the
+# spine towards the user. In use it lies with its front cover (its -y side) up, its spine on the left and the top of
+# the page away from the user. `stands` is how it can be picked up in between: on one of its long edges.
 ANY_WAY_ROUND = Rest()  # upright, and round enough that nobody can tell which way it faces
-SHOWS_A_COVER = Rest(away=(0, 1, 0), same_every=180, either_edge=True)
+ON_A_LONG_EDGE = Rest(away=(0, 1, 0), same_every=180, either_edge=True)
+SPINE_OUT = Rest(up=(-1, 0, 0), away=(0, 0, 1))
 READY_TO_READ = Rest(up=(0, -1, 0), away=(-1, 0, 0))
 LENGTHWAYS = Rest(away=(0, 1, 0), same_every=180)
 
@@ -389,8 +392,9 @@ OBJECTS: dict[str, ObjectType] = {
         0.125,
         0.019,
         0.17,
-        stands=SHOWS_A_COVER,
+        stands=ON_A_LONG_EDGE,
         lies=READY_TO_READ,
+        upright=SPINE_OUT,
     ),
     "bowl": ObjectType(_bowl, 0.080, 0.075, 0.060, stands=ANY_WAY_ROUND),
     "pill_bottle": ObjectType(_pill_bottle, 0.030, 0.023, 0.082, stands=ANY_WAY_ROUND),
@@ -400,16 +404,18 @@ OBJECTS: dict[str, ObjectType] = {
         0.101,
         0.013,
         0.13,
-        stands=SHOWS_A_COVER,
+        stands=ON_A_LONG_EDGE,
         lies=READY_TO_READ,
+        upright=SPINE_OUT,
     ),
     "cookbook": ObjectType(
         partial(_book, size=(0.23, 0.030, 0.16), mass=0.65, colour=(0.86, 0.52, 0.18, 1), title=WHITE),
         0.116,
         0.015,
         0.16,
-        stands=SHOWS_A_COVER,
+        stands=ON_A_LONG_EDGE,
         lies=READY_TO_READ,
+        upright=SPINE_OUT,
     ),
     "mouse": ObjectType(_mouse, 0.057, 0.031, 0.037, stands=Rest(away=(1, 0, 0))),
     "water_bottle": ObjectType(_water_bottle, 0.034, 0.034, 0.21, stands=ANY_WAY_ROUND),
@@ -429,7 +435,13 @@ OBJECTS: dict[str, ObjectType] = {
         lies=Rest(up=(0, -1, 0), away=(-1, 0, 0), same_every=180),
     ),
     "notebook": ObjectType(
-        _notebook, 0.126, 0.0075, 0.177, stands=Rest(away=(0, 1, 0), either_edge=True), lies=READY_TO_READ
+        _notebook,
+        0.126,
+        0.0075,
+        0.177,
+        stands=Rest(away=(0, 1, 0), either_edge=True),
+        lies=READY_TO_READ,
+        upright=SPINE_OUT,
     ),
     "pencil_cup": ObjectType(_pencil_cup, CUP_RADIUS, CUP_RADIUS, 0.143, stands=ANY_WAY_ROUND),
     "utensil_cup": ObjectType(_utensil_cup, CUP_RADIUS, CUP_RADIUS, 0.163, stands=ANY_WAY_ROUND),
@@ -445,9 +457,18 @@ def rest_at(thing: str, spot: str) -> Rest | None:
         return None
     if place.any_way_round:
         return replace(kind.stands, away=None)
+    if place.turn is not None:  # exactly so, or the arm can't swing it upright from there
+        return replace(kind.stands, away=(1, 0, 0), same_every=360, within=10, angled=place.turn - 180)
+    if kind.upright and place.put_away:
+        return kind.upright
     if kind.lies and not place.put_away:
         return kind.lies
     return replace(kind.stands, angled=place.angled)
+
+
+def is_book(thing: str) -> bool:
+    """Does it stand upright in the row when it is put away?"""
+    return OBJECTS[thing].upright is not None
 
 
 FIRST_FIVE = ("mug", "textbook", "bowl", "pill_bottle", "can")

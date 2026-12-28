@@ -3,8 +3,24 @@
 Read this first when picking the project up in a new session. It holds what the code and README don't:
 the goal, the decisions already made, the plan, and the traps. Update it at the end of every step.
 
-**Last updated:** 2026-12-27, after building the agent.
-**Start with step 7, slightly wrong perception.** First ask the owner about the half-full mug: see "What step 6 settled".
+**Last updated:** 2026-12-28, after the bowl's grip and step 7: the arms see things slightly wrong, look again and try again.
+
+## Where things stand (2026-12-28)
+
+- **Everything up to and including step 7 is committed and pushed** on the branch `books-and-laptop`. It is not merged into `main`,
+  which still ends at step 6.
+- **Step 7 is done and nothing is half-finished.** The owner has been asked what comes next and hasn't answered: fix the notebook
+  on full desks (Claude's pick, because studying is one of the two main demos) or start step 8.
+- **The owner is trying the demo themselves:** `uv run python scripts/ask.py`, with `--seed 3` for another desk. It was tried on 2026-12-28
+  on seed 0: "Throw out the garbage" in the live window, and "Can you clean this up?" as a video (7 of 7 moves). If they report something
+  odd, ask for the seed and what they typed. The errors in what the arms see are the same for the same seed, but the agent may choose differently.
+- **Questions waiting for the owner:**
+  - Which hard skill gets RL? Claude suggests the charger.
+  - Where does a half-full mug go at dinner? See "What step 6 settled".
+  - A smaller chip bag and a 13 cm bowl, so that they fit in the bin and the tub? See "What step 5 settled".
+- **Known weak spots, worst first:** the notebook never gets to the middle on full desks, the heavy textbook sometimes can't be stood
+  up at the edge, and about 1 in 240 flat books falls off the table. All three are under "Crooked books at the edge of the table".
+- The owner also wants more objects on the desk later (see step 11).
 
 ## The goal
 
@@ -24,6 +40,8 @@ Must be finished before **8 January 2027**, ideally much sooner. The demo runs o
 - **The bin is only for things being thrown away and the tub only for dishes.** The book never goes in
   either: when it is put away, it stands at the back of the table (owner, 2026-12-25). The spot
   descriptions tell the agent what the bin and tub are for, and `check_pick.py` never tries the book there.
+- **Books that are put away stand upright, side by side, spines to the user** (owner, 2026-12-27), in the row on `back_left`.
+- **Loose books start lying flat on the messy desk** (owner, 2026-12-27), up to 20 degrees askew.
 - **Books that are set out for use lie flat, front cover up, never standing** (owner, 2026-12-26). Things must also face
   the right way: the mouse's buttons point away from the user. This applies to **every** object.
 - The table itself is the work area; there is no separate mat. It stands flush against a wall (owner, 2026-12-25).
@@ -35,17 +53,20 @@ Must be finished before **8 January 2027**, ideally much sooner. The demo runs o
   may use the nearest quarter of the tub when it can just reach it.
 - **Build the full desk first, then the easy objects, then the agent, then the hard skills one at a time**
   (owner, 2026-12-25). The agent must not wait for every skill: it is the heart of the project.
-- **On the desk, the laptop and lamp stay in fixed places,** and the iPad and notebook stand in a rack, because
-  the fingers can't get under them lying flat. This was part of the plan the owner said yes to.
+- **The laptop is moved by both arms, held by its base** (owner, 2026-12-27; it used to be fixed). The lamp stays put, and the iPad and notebook stand in a rack, because
+  the fingers can't get under them lying flat.
 - **The desk should look like a real one** (owner, 2026-12-25). It is arranged after photos of home desks.
+- **One calculated way, not a list of fallbacks** (owner, 2026-12-27): plan the shortest clear path with everything else as an
+  obstacle, and end the right way round. The owner also wants honest disagreement, not just a yes.
 - Reinforcement learning (RL) will be used on **one** hard skill, and compared with the rule-based way on the
-  same 50 random starts. Everything else uses rules. It was going to be the bowl; Claude has since suggested the
-  charger instead. Confirm that with the owner before starting RL.
+  same 50 random starts. Everything else uses rules. It was going to be the bowl, but that works with rules now (owner asked
+  for it, 2026-12-27). Claude suggests the charger instead. Confirm that with the owner before starting RL.
 
 ## Working with the owner
 
 They are an incoming computer engineer who wants to learn from this. Explain choices and new terms in
 plain language, show pictures or video of results, and say plainly what a test does not prove.
+They often read along on their phone, so send pictures and videos to them instead of only naming the file.
 
 ## Plan
 
@@ -54,20 +75,39 @@ plain language, show pictures or video of results, and say plainly what a test d
 | 1 | Scene, layout, reach | done |
 | 2 | An arm drives to spots, with Stop | done |
 | 3a | One arm moves the can, with checks and clear failure reasons | done |
-| 3b | The mug, textbook and pill bottle, with rules (the bowl waits for RL) | done |
+| 3b | The mug, textbook and pill bottle, with rules (the bowl came later, see below) | done |
 | 4 | The full desk: every object with realistic size and weight, all fitting and reachable | done |
 | 5 | The easy objects: grips worked out from shape, tested on the crowded desk | done |
 | 6 | The agent, with "study" and "dinner", first on fake arms, then on the simulated ones | done |
-| 7 | Slightly wrong perception, then measure recovery and retries | **next** |
-| 8 | Hard skills, one at a time; each one that works is given to the agent | |
+| 7 | Slightly wrong perception, then measure recovery and retries | done |
+| 8 | Hard skills, one at a time; each one that works is given to the agent | **next** |
 | 9 | Both arms moving at once, and handover in mid-air (setting down in the middle already works) | |
 | 10 | All ten instructions, final evaluation, video and write-up | |
+| 11 | After the demo: real scanned objects in the scene, then a skill learned from real data | |
 
 There is a complete demo now: `scripts/ask.py`. If time runs short, cut from step 8, then step 9.
 
+### Step 11: real objects and real data (asked for by the owner, 2026-12-27)
+
+The owner wants to train on real datasets eventually, with those same real objects in our scene. The example they like is a
+Panda putting a black bowl on a plate: https://x.com/kuan_yiii/status/2137024210589356198
+
+- **What the clip shows:** its text and scene look like LIBERO, a public benchmark of recorded demonstrations for a
+  *simulated* Panda in MuJoCo (recognised by eye, not confirmed by the author). The label on screen says the model has
+  28.6 million weights, which is small. The author's replies mention 10 samples and Molmo. No code or paper was linked.
+- **First the objects:** bring in scanned real ones (Google Scanned Objects and YCB are candidates; check their licences).
+  A scan needs simple collision shapes, because MuJoCo fills in the hollow of a mesh, a weight, and a `Rest`.
+  `grips.py` then works out the grip.
+- **Then one skill:** putting the bowl on a plate. It needs a plate (the grip on the bowl's rim works now) and
+  "on top of another object" as a place to put things, which doesn't exist yet: today there are only spots on the table.
+- **Then the data:** LIBERO for something close to our arms, DROID or Open X-Embodiment for real ones. Learned policies look
+  through cameras, and ours has none, so camera pictures come before training.
+- **Training:** this PC has no CUDA. A small model may be possible on the processor; large datasets need a rented GPU.
+- Compare it with the rule-based way on the same random starts, as planned for RL.
+
 ### What step 4 settled
 
-- **24 things:** 2 fixed (laptop, lamp), 6 with a home (iPad and notebook in the rack, pencil cup, charger, utensil
+- **24 things:** the lamp (fixed), the laptop (two arms only), 6 with a home (iPad and notebook in the rack, pencil cup, charger, utensil
   cup, napkins) and 16 loose, of which 7 are out at a time. `scripts/draw_objects.py` makes a picture of them all.
 - `TableScene()` is now such a desk, with its loose things picked by the seed. Tests and checks that need the same
   things every time ask for `FIRST_FIVE`.
@@ -103,7 +143,7 @@ There is a complete demo now: `scripts/ask.py`. If time runs short, cut from ste
 
 - **Grips are computed from the shape** (`grips.py`), not written by hand: rays from both sides show what the fingertips
   would touch, at 12 angles and 5 heights. The planner then finds one that works at both ends. Everything has a grip
-  except the bowl and the napkins, which are wider than the fingers open.
+  except the napkins. The bowl is wider than the fingers open too, so it is held by its rim (see below).
 - `check_grips.py` lifts everything and holds it for 5 s, `--desk` moves things on full, lived-in desks, and `--flat`
   stands up books that lie flat. On full desks 53 of 60 moves worked. The other 7 were refused before
   anything was touched, 6 because of a neighbour and 1 because neither arm could carry the charger there. No wrong claims,
@@ -125,7 +165,7 @@ There is a complete demo now: `scripts/ask.py`. If time runs short, cut from ste
   little, and a second push does more of both.
 - The planner's own copy of the scene only checks bumps that involve its arm. So don't read `geom_contype` there; use
   `solver.solid`. Forgetting that once broke "this spot is taken".
-- **Still open:** the messy start has books standing, though they could lie flat now. Nothing can be put **back into the
+- **Still open:** nothing can be put **back into the
   rack**, since that isn't a spot. The left arm can't put the calculator in the back left corner.
 
 - **Two things don't fit where they belong** (found while making mock-ups for the owner). The chip bag jams 10 cm up in
@@ -140,7 +180,7 @@ There is a complete demo now: `scripts/ask.py`. If time runs short, cut from ste
   CLAUDE.md), `strict_mcp_config` (or it would get the owner's connected apps, mail included), an empty folder to work in,
   and a check of the tool list when each conversation starts.
 - **Don't tune the instructions with an answer in them.** They name no object, and `test_agent.py` checks that. After
-  changing them, grade on new starts (`check_agent.py --first 300`; 0 to 11, 100 to 111 and 200 to 211 have been used).
+  changing them, grade on new starts (`check_agent.py --first 700`; 0 to 11, 100 to 111, 200 to 211, 300 to 307, 400, 401, 500 to 503, 600 and 601 have been used).
 - Results on new starts: 24 of 24 with fake arms, 12 of 12 with the simulated ones. In 5 of those 12 the first choice for the
   textbook was refused because something was in the way, and the agent found another way.
 - **Tell it how things rest.** It once left a book standing on its edge because `look` didn't say so. Whatever the agent has
@@ -151,6 +191,112 @@ There is a complete demo now: `scripts/ask.py`. If time runs short, cut from ste
   half-full mug is not an empty one. The agent kept it beside the person every single time, and says why. `ALSO_FINE` in
   `check_agent.py` accepts both until the owner decides.
 - The model is Opus 5.6 (`MODEL`). Fake tries take 8 s, simulated ones 20 to 45 s, a full desk up to 100 s.
+
+### Books in a row, and the laptop (2026-12-27)
+
+- **The way across is found with A*** (`paths.py`): straight up, the shortest clear way for the hand, straight down. A* finds the
+  way; it doesn't decide which grip to use or which way something faces. `Rest` and the planner's tries do that.
+- **Straight up and down goes in steps of 1 cm.** With 2 cm, a normal turn of a joint looked like a jump, and an arm got stuck
+  in the far corner. Afterwards `back_up` still treats the thing just let go of as an obstacle.
+- **Turning a book upright** (`upright.py`): on one of 25 clear patches in front, pinch its far end with the hand level, swing it
+  over its bottom end, then carry it hanging to the row. The patches in `layout.py` were calculated and kept only if they work for
+  all four books. None at or right of the middle does. What hangs in the hand is planned from where the arm is, not from rest.
+- **The row has four places, 8.8 cm apart** so that the hand fits between. The second book usually skips one, so two books stand
+  17.6 cm apart: a row with gaps.
+- **Measured:** one book from a random start, 24 of 24. Three books out at once in one tight arrangement, 5 of the 6 orders. That was
+  0 of 6 until bringing a book to a clear patch could pass it across as well (`Mover._carry`). In the sixth, a short book was
+  last and found no room beside two taller ones. A big book in the middle of the front can still be in the way.
+- **The laptop** (`both_hands.py`): both hands press on the edges of its base with 40 N, and both arms follow one plan on **one
+  clock** (`Arms.start_together`). With separately timed legs the hands were 4 cm too far apart halfway and dropped it.
+  It holds with a friction of 0.6, but slips at 0.4. It fits on `table_centre`, `table_right` and its usual place.
+- **Its usual place is (0.0, 0.21).** Further left the screen touches the bin, further right a hand can't get behind a book lying
+  in front of the user, and at y = 0.23 it can't be lifted.
+- **Stop in the middle of tipping a book:** no other plan can start from there, so the next command first goes back along the way it
+  came (`Halfway`, `Mover._undo_halfway`). The laptop stays held after a stop, or when something is in the way. One command is one
+  `with arms.command()`, so a quick resume can't bring a stopped one back to life. `test_stop_halfway.py` covers this.
+- **Above the spot, look again how a thing is held.** The cutlery cup had crept 1 cm in the fingers and landed on the tub's rim.
+- **After standing up a flat book the hand must be able to rise 10 cm** (`GETS_AWAY`), or a stretched arm gets stuck above it.
+- Results: 40 of 40 flat books moved, 18 of 20 moves on full desks (2 refused), 0 wrong claims, 0 bumped. The agent on new
+  starts: 16 of 16 (fake), 8 of 8 (simulated), and on full desks 10 of 10 (fake) and 20 of 20 (simulated).
+- **"Right" is a loose grade on full desks.** For "Clear the table", start 401, the camera stayed in front, because no arm could take
+  it to the free spots at the back. Only the clean-up instruction is graded on tidiness.
+- The agent has moved the laptop in two graded runs since (starts 800 and 1001). Often there is no room.
+- Also open: the chip bag (jams in the bin) and bowl beside mug (don't fit in the tub), see step 5.
+
+### Loose books that lie flat (2026-12-27)
+
+- `TableScene.reset` lays them down. They are at most 20 degrees askew, because one turned further than `flat.SQUARE` (25) can't be
+  pushed to the edge. A real mess would have books at any angle, so this is easier than real life.
+- **Pushing a crooked book can spin it further.** On a narrow one a finger misses the back edge. `Lying.straightens` works out which
+  finger touches first and which way that turns it, and only pushes that straighten are used.
+- **Drawing a book closer while swinging it up made it lag behind in the fingers.** It ended 12.5 degrees short and fell over. Now
+  it is lifted 1.5 cm meanwhile (`CLEAR_OF_TABLE`), and the hand then moves until the top is above the bottom (`_to_straighten`).
+- **The whole way is planned before a flat book is touched** (`_no_way_from_any_patch`), or it would be left half-handled.
+- **When only the crossing is blocked, the reason now names the thing** whose removal would open it. The agent uses that: it moves
+  the chip bag and tries again.
+- Results: alone on a desk 17 of 18, on messy desks 7 of 13 at the first try, nearly always with the name of what to move first.
+  The agent then got every loose book into the row on all six desks tried. New starts: 20 of 20 on full desks, 8 of 8 otherwise.
+- **Weakest now: "I need to study" on a full desk.** It takes 3 to 5 minutes, and in start 600 and 601 the notebook or laptop never got
+  in front of the person, mostly because of the bowl, which can't be lifted. It said so, and the loose grading let it pass.
+  The bowl has a grip now, see the next part.
+
+### The bowl, held by its rim (2026-12-27)
+
+- **When nothing else fits, `grips.py` tries the rim:** one finger inside, one outside, at 12 places around it. No code names the bowl.
+- **The bowl droops about 10 degrees in the hand,** until its leaning wall lies flat against the fingertips. That is worked out from the
+  shape and planned with (`Grip.droop`), or the low side would hit the table.
+- After lifting it 3 cm, the hand checks how it really hangs (`Mover._let_it_droop`).
+- **Measured, with exact eyes:** 10 of 11 single moves, about 3 mm off. The bin was refused, because the hand can't get in there. Held for
+  5 s 12 of 12 times. On messy desks 16 of 18, the other 2 refused with the name of what was in the way. It held down to a friction
+  of 0.3, 5 of 5 each. A refusal takes about 20 s of real planning time.
+
+### What step 7 settled (2026-12-27)
+
+- **`Eyes` (`eyes.py`) stands between the scene and the arms.** `Mover` decides everything from it, and so does `look`. Only the checks and
+  tests read the real scene. The usual error is 4 mm along x and along y, and 2 degrees (`OFF`, `TURNED`). That is a guess at a
+  decent camera, not a measurement. Each look gives a new error.
+- **What isn't wrong:** joints, furniture, heights, what each object is, and touch. Closing the fingers tells how a thing is turned and
+  where it is between them (`Eyes.felt`), but not how far along the fingertips.
+- **Up to three tries** (`TRIES` in `simdesk.py`), each with a new look. What is refused before a hand sets off isn't tried again, and
+  neither is anything after a stop.
+- **Three things had to change before trying again helped:**
+  - After grasping, the way of putting it down is planned again from how it is really held (`Mover._held_otherwise`).
+  - If it can't be lifted from there, the hand lets go and takes it again (`Mover._place`).
+  - Wide things leave the fingers 3 to 4 mm on each side, so one can land on the rim. The hand used to push on and the mug fell over.
+    Now it notices (`Arms.landed_on`), goes back up and looks again. Nothing fell in 192 moves after that (4 mm).
+- **Measured on 50 desks that nothing was tuned on** (`check_eyes.py --first 200`), before the change to flat books below:
+
+| Typical error | Tried | First attempt | Within three | Refused before touching |
+|---|---|---|---|---|
+| none | 40 | 37 | 37 | 10 |
+| 4 mm, 2 degrees | 36 | 32 | 35 | 14 |
+| 8 mm, 4 degrees | 37 | 27 | 32 | 13 |
+
+- **After that change, on another 50** (`--first 300`): 39 and then 41 of 43 at 4 mm; 30 and then 34 of 44 at 8 mm.
+- At 4 mm it never said that something was there when it wasn't. At 8 mm that happened once: a can 2.2 cm from its spot, where 2 cm is
+  allowed. At 8 mm the laptop was also bumped once.
+- **The gain at 4 mm is only two or three moves in 50,** so its size is uncertain. The refusals differ because the errors also change what looks blocked.
+- Starts 0 to 49, 100 to 149, 200 to 249 and 300 to 349 have been used. Use new ones for the next measurement (`--first 400`).
+- **Not covered:** things hidden behind others, something taken for another thing, errors that stay the same at every look, heights, and
+  real pictures. An error that stays the same is the worst of these, because looking again wouldn't help.
+
+### Crooked books at the edge of the table (2026-12-27)
+
+- **Grading the agent found this, not the arm checks.** On starts 800 to 807 it got 8 of 16, because the textbook got stuck at the edge. It had
+  nothing to do with the eyes. A push can leave a book 5 to 10 degrees crooked, and in line with it the hand hit the table's edge.
+- **The hand may come in straight,** since it pinches from above and below (`flat.pinch`). But then 3 of 150 books fell off the table.
+- **When a book falls:** if its front hangs 2 degrees or more too high and its middle is near the edge. The front drops when the fingers
+  open, and the jolt carries the book over. Leaning sideways doesn't matter. `Mover._would_fall_off` holds the rule, measured on 432 books.
+- So the book is pulled back during the swing, levelled if needed (`Planner.level`), and otherwise **laid down again instead of let go of**.
+- **Measured, three tries each:** 230 of 238 books stood up, against 224 before. One fell off either way, so it can still happen.
+- **What didn't help:** starting with both fingers flat against a crooked book. It fell off more often and ended up no straighter.
+- **Still open:** in about 1 of 10 agent runs the heavy textbook can't be stood up, because it drags and won't come back from the edge. The arm
+  says so. Straightening it better while pushing is the thing to try next. Right in front of an arm's base it can't be pinched either.
+- **The agent after this:** 10 of 12 on new starts with the simulated arms (900 to 905; both misses are the textbook in start 903),
+  10 of 10 on full desks (1000, 1001) and 16 of 16 with fake arms (1000 to 1007). Also used: 700 to 707 and 800 to 807. Next: `--first 1100`.
+- **Weakest now: the notebook, on full desks.** Asked to set up for studying, the agent never got it out of the rack to the middle (starts 800,
+  801, 1000, 1001). The left arm can't lay it in the centre, the iPad beside it is in the way, and it can't be passed across. The bowl is no
+  longer the reason. Such a desk takes up to 5 minutes, and the loose grading calls it right.
 
 ### Step 4: what was known before it started
 
@@ -184,7 +330,7 @@ There is a complete demo now: `scripts/ask.py`. If time runs short, cut from ste
   difference, so it isn't sliding; MuJoCo's soft contacts most likely give a little.
 - `Mover.put(thing, spot)` chooses the arm and passes things across when needed. `L.PASSING` lists where;
   "middle" is not a spot the agent may choose, because it has to stay clear.
-- Still open: the bowl. It is 15 cm wide and the fingers open 8 cm, so it has to be held by its rim.
+- The bowl is 15 cm wide and the fingers open 8 cm, so it is held by its rim. That works since 2026-12-27.
 
 ## The work table: what the owner wants next (2026-12-25)
 
@@ -226,10 +372,9 @@ books, tape measure, charger. The table stands flush against a wall.
 
 Taken from the project description the owner wrote (2026-12-25). It went missing from this file at first.
 
-- **Perception is slightly wrong, as on a real robot.** Today the arms read exact positions from the
-  simulator. Add small errors before step 7, or measuring recovery means little.
+- **Perception is slightly wrong, as on a real robot:** done in step 7.
 - **Grips found, not written by hand:** done in step 5.
-- **Targets:** 18 of 20 for each of the first five objects (the bowl is missing), placed within 3 cm and
+- **Targets:** 18 of 20 for each of the first five objects (not yet counted that way for the bowl), placed within 3 cm and
   upright 1 s later, held for 5 s, handover 8 of 10, 20 runs with both arms moving and no collisions.
 - **At the end:** a few instructions kept hidden until the final test, a results table, a short video of
   one success and one recovery, and a written walkthrough with the hard questions.
@@ -299,16 +444,26 @@ processor. PyTorch and Stable-Baselines3 are **not installed yet**; add them whe
 
 ## Check that everything still works
 
-    uv run pytest                              # 217 tests, several minutes; split into six at once, 75 s
+    uv run pytest                              # 287 tests, about 18 minutes; or in six parts, see below
     uv run python scripts/check_reach.py       # step 1, 15 s
     uv run python scripts/check_reach.py --desk # step 4, 20 s
     uv run python scripts/check_moves.py       # step 2, 30 s
     uv run python scripts/check_pick.py        # step 3, about a minute; add --tries 4 for a better answer
     uv run python scripts/check_pick.py --pass # objects passed across, three minutes
     uv run python scripts/check_grips.py       # step 5, 30 s; also with --desk and --flat, a minute each
-    uv run python scripts/check_agent.py       # step 6, a minute; also --sim and --full. Uses the owner's plan
+    uv run python scripts/check_agent.py       # step 6, a minute; also --sim and --full (both together: 6 minutes). Uses the owner's plan
+    uv run python scripts/check_eyes.py        # step 7, two minutes; --off 8 --turned 4 for larger errors
     uv run python scripts/check_containers.py  # several things in the tub and bin, a minute
 
-To finish sooner, run the test files in separate terminals. If `uv` isn't found, use `.venv/Scripts/python.exe`.
+All tests in six parts at once, about 4 minutes, in Git Bash from the project folder (results in `outputs/tests/`, not in git):
+
+    mkdir -p outputs/tests; P=.venv/Scripts/python.exe
+    $P -m pytest --collect-only -q -p no:cacheprovider | grep "::" | tr -d '\r' > outputs/tests/ids.txt
+    for k in 0 1 2 3 4 5; do (
+      mapfile -t ids < <(awk "NR%6==$k" outputs/tests/ids.txt)
+      $P -m pytest -q --tb=short -p no:cacheprovider "${ids[@]}" > outputs/tests/part_$k.txt 2>&1
+    ) & done; wait; tail -qn 1 outputs/tests/part_?.txt
+
+If `uv` isn't found, use `.venv/Scripts/python.exe`.
 Each check script ends with `STEP n OK`, `GRIPS OK` or `CONTAINERS OK`. Results so far are under "Known limits" in the README.
 Lint with `uv run ruff check .` and `uv run ruff format .` before committing.

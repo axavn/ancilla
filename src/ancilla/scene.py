@@ -5,6 +5,7 @@ MuJoCo XML. Names inside an arm start with its side, such as "left/joint1" or "r
 """
 
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from pathlib import Path
 
 import mujoco
@@ -12,7 +13,7 @@ import numpy as np
 
 from . import furniture
 from . import layout as L
-from .objects import OBJECTS, Rest, add_object
+from .objects import OBJECTS, Rest, add_object, is_book
 from .shapes import Shapes, fmt
 
 ROBOT = Path(__file__).resolve().parents[2] / "robot" / "franka_emika_panda" / "panda.xml"
@@ -31,7 +32,44 @@ CAMERAS = {  # name: (position, point it looks at), measured from the middle of 
 }
 
 
-class TableScene:
+class Reads:
+    """Where the objects are, read from `model` and `data`: the real ones here, or what the arms can see (eyes.py)."""
+
+    model: mujoco.MjModel
+    data: mujoco.MjData
+
+    def object_pose(self, name: str) -> tuple[np.ndarray, float]:
+        """An object's position from the table centre, and how far it leans from upright in degrees."""
+        body = self.data.body(name)
+        up = body.xmat[8]
+        return body.xpos - (0, 0, L.TABLE_HEIGHT), float(np.degrees(np.arccos(np.clip(up, -1, 1))))
+
+    def object_turn(self, name: str) -> float:
+        """Which way an object's own x axis points, in radians anticlockwise seen from above."""
+        rotation = self.data.body(name).xmat.reshape(3, 3)
+        return float(np.arctan2(rotation[1, 0], rotation[0, 0]))
+
+    def rotation(self, name: str) -> np.ndarray:
+        """An object's rotation matrix: the columns are where its own x, y and z axes point."""
+        return self.data.body(name).xmat.reshape(3, 3).copy()
+
+    def middle(self, name: str) -> np.ndarray:
+        """The middle of an object, from the table centre. Unlike its origin, this stays put when it lies down."""
+        centre = self.rotation(name) @ (0, 0, OBJECTS[name].height / 2)
+        return self.data.body(name).xpos - (0, 0, L.TABLE_HEIGHT) + centre
+
+    def bottom(self, name: str) -> float:
+        """How high its lowest solid point is above the table."""
+        lowest = np.inf
+        for g in np.flatnonzero(self.model.geom_bodyid == self.model.body(name).id):
+            if self.model.geom_contype[g]:
+                middle, half = self.model.geom_aabb[g][:3], self.model.geom_aabb[g][3:]
+                down = self.data.geom_xmat[g].reshape(3, 3)[2]
+                lowest = min(lowest, self.data.geom_xpos[g][2] + down @ middle - np.abs(down) @ half)
+        return float(lowest - L.TABLE_HEIGHT)
+
+
+class TableScene(Reads):
     """Two arms, a table against a wall, a dish tub, a bin, a laptop, a lamp, a rack and the objects.
 
     Without a list of objects, it is a lived-in desk: everything that has a home, and a few loose things.
@@ -118,7 +156,11 @@ class TableScene:
 
     def _add_furniture(self) -> None:
         x, y, turn = L.LAPTOP
-        furniture.laptop(self._static("laptop", x, y, turn=turn))
+        half = turn / 2
+        at = {"pos": f"{x} {y} {L.TABLE_HEIGHT + 0.0005}", "quat": f"{np.cos(half)} 0 0 {np.sin(half)}"}
+        laptop = ET.SubElement(self._world, "body", name="laptop", **at)
+        ET.SubElement(laptop, "freejoint", name="laptop_joint")  # it can be carried, by both arms together
+        furniture.laptop(Shapes(laptop, self._asset))
         furniture.lamp(self._static("lamp", *L.LAMP))
         furniture.rack(self._static("rack", *L.RACK))
 
@@ -140,7 +182,11 @@ class TableScene:
             x, y, z, turn = L.HOMES[name]
             self.place(name, (x, y, z + 0.001), turn)
         for name, (x, y, turn) in random_start(self.object_names, self.rng).items():
-            self.place(name, (x, y, 0.001), turn)
+            if is_book(name):  # lying about, more or less straight
+                askew = MOST_ASKEW * turn / np.pi
+                self.lay(name, (x, y, 0.001), replace(OBJECTS[name].lies, angled=askew))
+            else:
+                self.place(name, (x, y, 0.001), turn)
         mujoco.mj_forward(self.model, self.data)
 
     def place(self, name: str, position, turn: float = 0.0) -> None:
@@ -161,36 +207,6 @@ class TableScene:
         joint = self.data.joint(f"{name}_joint")
         joint.qpos, joint.qvel = pose, 0
         mujoco.mj_kinematics(self.model, self.data)  # or object_pose would report the old place
-
-    def object_pose(self, name: str) -> tuple[np.ndarray, float]:
-        """An object's position from the table centre, and how far it leans from upright in degrees."""
-        body = self.data.body(name)
-        up = body.xmat[8]
-        return body.xpos - (0, 0, L.TABLE_HEIGHT), float(np.degrees(np.arccos(np.clip(up, -1, 1))))
-
-    def object_turn(self, name: str) -> float:
-        """Which way an object's own x axis points, in radians anticlockwise seen from above."""
-        rotation = self.data.body(name).xmat.reshape(3, 3)
-        return float(np.arctan2(rotation[1, 0], rotation[0, 0]))
-
-    def rotation(self, name: str) -> np.ndarray:
-        """An object's rotation matrix: the columns are where its own x, y and z axes point."""
-        return self.data.body(name).xmat.reshape(3, 3).copy()
-
-    def middle(self, name: str) -> np.ndarray:
-        """The middle of an object, from the table centre. Unlike its origin, this stays put when it lies down."""
-        centre = self.rotation(name) @ (0, 0, OBJECTS[name].height / 2)
-        return self.data.body(name).xpos - (0, 0, L.TABLE_HEIGHT) + centre
-
-    def bottom(self, name: str) -> float:
-        """How high its lowest solid point is above the table."""
-        lowest = np.inf
-        for g in np.flatnonzero(self.model.geom_bodyid == self.model.body(name).id):
-            if self.model.geom_contype[g]:
-                middle, half = self.model.geom_aabb[g][:3], self.model.geom_aabb[g][3:]
-                down = self.data.geom_xmat[g].reshape(3, 3)[2]
-                lowest = min(lowest, self.data.geom_xpos[g][2] + down @ middle - np.abs(down) @ half)
-        return float(lowest - L.TABLE_HEIGHT)
 
     def picture(self, camera: str = "user", width: int = 1280, height: int = 800) -> np.ndarray:
         renderer = self._renderers.get((width, height))
@@ -277,6 +293,9 @@ def _panda() -> mujoco.MjSpec:
     return panda
 
 
+MOST_ASKEW = (
+    20.0  # degrees. A flat book turned further than flat.SQUARE can't be pushed to the edge of the table
+)
 LOOSE = tuple(name for name in OBJECTS if name not in L.HOMES)  # these start scattered over the front
 
 
@@ -286,22 +305,29 @@ def lived_in_desk(rng: np.random.Generator, loose: int = 7) -> tuple[str, ...]:
     return tuple(name for name in OBJECTS if name in L.HOMES or name in chosen)
 
 
+def room_to_start(name: str) -> float:
+    """The radius of a circle that something loose stays inside. A book lying flat takes more room than one on its edge."""
+    kind = OBJECTS[name]
+    return float(np.hypot(kind.radius, kind.height / 2)) if is_book(name) else kind.radius
+
+
 def random_start(names, rng: np.random.Generator) -> dict[str, tuple[float, float, float]]:
     """Pick a random (x, y, turn) for each loose object so that none overlap. Those with a home are left out."""
     names = [name for name in names if name not in L.HOMES]
+    size = {name: room_to_start(name) for name in names}
     (x0, x1), (y0, y1) = L.START_AREA
     for _ in range(1000):
         placed: dict[str, tuple[float, float, float]] = {}
-        for name in sorted(names, key=lambda n: -OBJECTS[n].radius):  # biggest first
+        for name in sorted(names, key=lambda n: -size[n]):  # biggest first
             for _ in range(50):
                 x, y = rng.uniform(x0, x1), rng.uniform(y0, y1)
                 gap = 0.02
-                in_front = x - OBJECTS[name].radius >= L.CONTAINERS_FRONT + gap
+                in_front = x - size[name] >= L.CONTAINERS_FRONT + gap
                 if (
                     in_front
-                    and L.can_start_at(x, y, OBJECTS[name].radius)
+                    and L.can_start_at(x, y, size[name])
                     and all(
-                        np.hypot(x - px, y - py) > OBJECTS[name].radius + OBJECTS[other].radius + gap
+                        np.hypot(x - px, y - py) > size[name] + size[other] + gap
                         for other, (px, py, _) in placed.items()
                     )
                 ):

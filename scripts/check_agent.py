@@ -1,7 +1,7 @@
 """Step 6: does the agent put things where the person needs them? Uses a little of your Claude plan.
 
 uv run python scripts/check_agent.py           "I need to study" and "Set up dinner" with fake arms, graded
-uv run python scripts/check_agent.py --full    a desk full of things: only checks the rules that always hold
+uv run python scripts/check_agent.py --full    a desk full of things: the rules that always hold, and tidiness after a clean-up
 uv run python scripts/check_agent.py --sim     with the simulated arms. Also works together with --full
     --tries 8    how many random starts for each instruction
     --first 100  number of the first start, to use ones that nothing was tuned on
@@ -21,25 +21,26 @@ import numpy as np
 
 from ancilla import layout as L
 from ancilla.agent import Agent
-from ancilla.desk import Desk, FakeDesk
-from ancilla.objects import FIRST_FIVE
+from ancilla.desk import LAPTOP, Desk, FakeDesk
+from ancilla.objects import FIRST_FIVE, is_book
 
 FRONT = {"table_left", "table_centre", "table_right"}
 SIDE = {"left_side", "right_side"}
 BACK = {name for name, spot in L.SPOTS.items() if spot.put_away}
 TRASH, TUB = {"trash_bin"}, {"dish_tub"}
 
-# From the owner's project description. "Shelf" is read as the back row, since there are no shelves. The bowl is left
-# out because the arms can't pick it up yet.
+# From the owner's project description. "Shelf" is read as the back row, since there are no shelves.
 KEY = {
-    "I need to study": {"mug": SIDE, "textbook": FRONT, "pill_bottle": BACK, "can": TRASH},
-    "Set up dinner": {"mug": TUB, "textbook": BACK, "pill_bottle": BACK, "can": TRASH},
+    "I need to study": {"mug": SIDE, "textbook": FRONT, "bowl": BACK, "pill_bottle": BACK, "can": TRASH},
+    "Set up dinner": {"mug": TUB, "textbook": BACK, "bowl": FRONT, "pill_bottle": BACK, "can": TRASH},
 }
 # The description also says that a half-full mug is not an empty one. Until the owner decides, staying close by
 # counts as right as well, and is counted apart.
 ALSO_FINE = {("Set up dinner", "mug"): SIDE}
 
-FULL_DESK = ("I need to study", "Set up dinner", "Clear the table", "Throw out the garbage")
+TIDY = "can you clean things up"  # the owner's own words, for a desk where books had ended up on two sides
+FULL_DESK = (TIDY, "I need to study", "Set up dinner", "Clear the table", "Throw out the garbage")
+ROWS = {name for name, spot in L.SPOTS.items() if spot.row}
 RUBBISH, DISHES = {"can"}, {"mug", "bowl"}
 SLIPPED = "the {} slipped out of the hand on the way and is on the table again"
 
@@ -98,6 +99,14 @@ def wrong(result: Try, places: dict[str, str | None], graded: bool) -> list[str]
     """Everything that is not where it should be."""
     found = [f"{thing} in the bin" for thing, s in places.items() if s in TRASH and thing not in RUBBISH]
     found += [f"{thing} in the tub" for thing, s in places.items() if s in TUB and thing not in DISHES]
+    if result.words == TIDY:  # books stand together, and nothing that an arm can lift is left lying about
+        for thing, spot in places.items():
+            if thing in (*L.HOMES, *FakeDesk.CANNOT_LIFT) or thing == LAPTOP and spot:
+                continue
+            if spot is None:
+                found.append(f"{thing} left loose")
+            elif is_book(thing) and spot not in ROWS:
+                found.append(f"{thing} on {spot}, not with the other books")
     if graded:
         for thing, right in KEY[result.words].items():
             if places.get(thing) not in right | ALSO_FINE.get((result.words, thing), set()):

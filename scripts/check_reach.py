@@ -4,8 +4,8 @@ uv run python scripts/check_reach.py            step 1: each arm to its spots, o
 uv run python scripts/check_reach.py --desk     step 4: a hand to every object on 24 lived-in desks (a minute)
 
 --desk only asks whether a hand can come straight down on an object without touching anything else, not whether
-it can hold it. The fingers go either side of the thin way through, near the top. The bowl and the napkins are too
-wide for that, so there the open hand only has to get just above them.
+it can hold it. The fingers go either side of the thin way through, near the top. The napkins are too
+wide for that, so there the open hand only has to get just above them. The bowl is taken by its rim, on any side.
 """
 
 import sys
@@ -44,7 +44,7 @@ def _reach_switch() -> bool:
     return _spare(("left", L.Spot("", (x, y, top), (), ""))) is not None
 
 
-TOO_WIDE = ("bowl", "napkins")
+TOO_WIDE = "napkins"
 DESKS = 24
 
 
@@ -54,28 +54,41 @@ def _hand_to_everything(seed: int | None) -> dict[str, dict[str, str | None]]:
     Without a seed, only the things that have a home are out.
     """
     from ancilla.arms import Arms
-    from ancilla.objects import OBJECTS
+    from ancilla.grips import grips
+    from ancilla.objects import OBJECTS, is_book
     from ancilla.paths import NoPath
     from ancilla.scene import TableScene
 
     env = TableScene(tuple(L.HOMES) if seed is None else None, seed=seed)
     arms, answers = Arms(env), {}
     for name in env.object_names:
+        if is_book(name) and name not in L.HOMES:
+            continue  # it lies flat, and no hand gets hold of that from above. check_grips.py --desk covers those
         kind, turn, answers[name] = OBJECTS[name], env.object_turn(name), {}
         place = env.object_pose(name)[0]
-        height = kind.height + 0.01 if name in TOO_WIDE else max(kind.height - 0.02, 0.008)
-        is_round = name in TOO_WIDE or kind.radius - kind.core < 0.002
+        height = kind.height + 0.01 if name == TOO_WIDE else max(kind.height - 0.02, 0.008)
+        is_round = name == TOO_WIDE or kind.radius - kind.core < 0.002
         closing = None if is_round else (float(np.pi / 2 + turn),)  # every object is thinnest across its y
+        ways = [(place, height, closing)]
+        if name == "bowl":
+            c, s = np.cos(turn), np.sin(turn)
+            ways = [
+                (place + (c * x - s * y, s * x + c * y, 0), grip.height, (grip.across + turn,))
+                for grip in grips(name)
+                for x, y in [grip.offset]
+            ]
         for side in sorted(L.ARMS, key=lambda side: abs(L.ARM_BASE[side][1] - place[1])):
             arm = arms.arms[side]
             arm.solver.see(env.mj[1], target=name)
-            try:
-                arm.planner.way_down(place, f"the {name}", height, closing=closing)
-            except NoPath as no_way:
-                answers[name][side] = str(no_way)
-                continue
-            answers[name][side] = None
-            break  # one arm is enough
+            for at, high, across in ways:
+                try:
+                    arm.planner.way_down(at, f"the {name}", high, closing=across)
+                    answers[name][side] = None
+                    break
+                except NoPath as no_way:
+                    answers[name][side] = str(no_way)
+            if answers[name][side] is None:
+                break  # one arm is enough
     return answers
 
 

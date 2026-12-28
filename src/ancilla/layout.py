@@ -26,8 +26,11 @@ CONTAINERS_FRONT = TUB_CENTRE[0] + TUB_SIZE[0] / 2  # nothing may start behind t
 
 # Arranged like the photos of real home desks we looked at: the laptop set back and turned towards the chair, the
 # lamp leaning in from a back corner, tidy things along the edges, and open table in front of the user.
-FIXED = ("laptop", "lamp")  # these stay where they are; nothing picks them up
-LAPTOP = (0.04, 0.28, radians(-12))  # x, y, turn. Beside the passing place, not on it
+FIXED = ("lamp",)  # this stays where it is; nothing picks it up
+# x, y, turn. Near enough to the middle for both arms to take hold of it. 2 cm further back the screen touches the bin,
+# 2 cm closer the left hand can't get behind a book that lies in front of the user, 2 cm to the right it can't be lifted.
+LAPTOP = (0.0, 0.21, radians(-12))
+USUAL_PLACE = "usual_place"  # the agent's name for it. Only the laptop can be put back where it belongs
 LAPTOP_SIZE = (0.215, 0.304, 0.011)  # depth, width, thickness when shut: a 13-inch laptop
 SCREEN_TILT = radians(20)  # how far the open screen leans back from upright
 LAMP = (-0.40, -0.80)
@@ -97,6 +100,10 @@ class Spot:
     # arm can tip a book down flat, but the right arm can do it a little to the right, and the left arm as far to the
     # left. On the side spots, a book goes a little closer to the middle, so that a hand can get behind it later.
     book: tuple[float, float] = (0.0, 0.0)
+    # Where books stand upright side by side: how far to the right of the middle each place is, filled in this order.
+    row: tuple[float, ...] = ()
+    # For turning a book upright: which way its bottom end has to point, in degrees anticlockwise from the user.
+    turn: float | None = None
 
     @property
     def is_container(self) -> bool:
@@ -106,6 +113,10 @@ class Spot:
 
 SIDE, BACK = (0.0, 0.075), (0.075, 0.0)  # two things beside each other, or one behind the other
 SMALL = 0.066  # objects that fit inside a circle of this radius can share a spot
+
+# Books in the row are this far apart, middle to middle. An open finger reaches 6.7 cm out from the middle of the book it
+# is letting go of, and the thickest book is 3.8 cm, so this leaves 2 mm beside the thickest neighbour.
+ROW_STEP = 0.088
 
 SPOTS: dict[str, Spot] = {
     spot.name: spot
@@ -148,6 +159,7 @@ SPOTS: dict[str, Spot] = {
             "put away at the back, on the left",
             BACK,
             put_away=True,
+            row=tuple(0.096 - ROW_STEP * k for k in range(4)),
         ),
         Spot(
             "back_right",
@@ -181,14 +193,42 @@ PLACES = SPOTS | {
 }
 
 
-def release_points(spot: str, radius: float = 0.0, lying: bool = False) -> list[tuple[float, float, float]]:
+# Places to turn a book upright, for the arm that fills the row. It takes hold of the top end from the side and swings it
+# up over the bottom end, and then has to get it to the row past the rack. All 54 places in a grid were worked out for
+# all four books, on a desk with nothing but its tidy things. These work for each of them, and none right of the middle.
+ROW_ARM = "left"
+_WHERE_IT_WORKS = {  # which way the bottom end points: x, and the y that go with it
+    115: {
+        0.30: (-0.12, -0.18, -0.24),
+        0.24: (-0.12, -0.18, -0.24),
+        0.18: (-0.24,),
+        0.36: (-0.12, -0.18, -0.24),
+    },
+    90: {0.30: (-0.12, -0.18, -0.24), 0.24: (-0.12, -0.18), 0.36: (-0.18, -0.24)},
+    140: {0.30: (-0.18, -0.24), 0.24: (-0.18, -0.24), 0.36: (-0.06, -0.12, -0.18, -0.24)},
+}
+CLEARINGS = tuple(
+    Spot(f"clearing_{k}", (x, y, 0.0), ARMS, "for turning a book upright", turn=turn)
+    for k, (turn, x, y) in enumerate(
+        (turn, x, y) for turn, rows in _WHERE_IT_WORKS.items() for x, ys in rows.items() for y in ys
+    )
+)
+PLACES |= {place.name: place for place in CLEARINGS}
+
+
+def release_points(
+    spot: str, radius: float = 0.0, lying: bool = False, upright: bool = False
+) -> list[tuple[float, float, float]]:
     """Where the hand may go to put something this big on a spot, best first.
 
     Usually that is its middle. For the tub it is the middle of each quarter, because anything standing in the
-    middle of the tub would leave no room beside it. In the same way, small things go to one side of the spots
-    that have room for two. A book that is laid down (`lying`) has a place of its own.
+    middle of the tub would leave no room beside it. Only the bowl is too big for that. In the same way, small things go to one side of the spots
+    that have room for two. A book that is laid down (`lying`) has a place of its own, and so have books that stand
+    `upright` in a row.
     """
     x, y, z = PLACES[spot].position
+    if upright and PLACES[spot].row:
+        return [(x, y + aside, z) for aside in PLACES[spot].row]
     if lying:
         dx, dy = PLACES[spot].book
         return [
@@ -197,19 +237,19 @@ def release_points(spot: str, radius: float = 0.0, lying: bool = False) -> list[
     if PLACES[spot].pair and radius <= SMALL:
         dx, dy = PLACES[spot].pair
         return [(x - dx, y - dy, z), (x + dx, y + dy, z)]
-    if spot != "dish_tub":
+    if spot != "dish_tub" or radius > SMALL:
         return [(x, y, z)]
     dx, dy = TUB_SIZE[0] / 4 - 0.004, TUB_SIZE[1] / 4 - 0.004  # the walls are 8 mm thick
     return [(x + i * dx, y + j * dy, z) for i, j in ((-1, -1), (1, 1), (-1, 1), (1, -1))]
 
 
-def off_by(spot: str, position, radius: float = 0.0, lying: bool = False) -> float:
+def off_by(spot: str, position, radius: float = 0.0, lying: bool = False, upright: bool = False) -> float:
     """How far an object of this size is from the nearest place on the spot where it could belong.
 
     The very middle always counts, even where small things are normally put to one side of it.
     """
-    places = release_points(spot, radius, lying)
-    if not lying:
+    places = release_points(spot, radius, lying, upright)
+    if not lying and not upright:
         places.append(PLACES[spot].position)
     return min(hypot(position[0] - x, position[1] - y) for x, y, _ in places)
 

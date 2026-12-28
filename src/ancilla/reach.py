@@ -51,6 +51,7 @@ class Tip:
 # lowest angle it can reach, and only if that is low enough for the rest of the way to be a gentle drop.
 TIP_STEP, TIP_LEAST, TIP_MOST = np.radians(3), np.radians(51), np.radians(66)
 TIP_CLEARANCE = 0.002
+CLEAR_OF_TABLE = 0.015
 
 EVERY_WAY = tuple(np.radians([90, 0, 45, 135, 67.5, 22.5, 157.5, 112.5]))
 
@@ -97,7 +98,7 @@ class ArmSolver:
         self.margins = model.geom_margin.copy()
         self.solid = model.geom_contype > 0
         # Until see() is called, loose objects are ignored: that asks about the layout, not today's clutter.
-        self.ignored = self.loose.copy()
+        self.ignored = self.loose & (self.owner != "laptop")  # which is nearly always in its usual place
         self.let_go()
 
     def _measure_stretch(self, shoulder: str, wrist: str) -> None:
@@ -156,14 +157,24 @@ class ArmSolver:
         offset = hand.T @ (data.xpos[body] - data.site_xpos[self.site])
         self._hold(name, offset, hand.T @ data.xmat[body].reshape(3, 3), data.qpos[self.fingers].copy())
 
-    def imagine_carrying(self, name: str, point, hand: np.ndarray, width: float) -> None:
+    @contextmanager
+    def imagine_carrying(self, name: str, point, hand: np.ndarray, width: float) -> Iterator[None]:
         """Plan as if the hand already held an object at this point, with the fingers `width` apart.
 
-        `point` and the rotation of the `hand` are given in the object's own frame.
+        `point` and the rotation of the `hand` are given in the object's own frame. Afterwards the hand holds what it
+        really holds again.
         """
+        really = self.holds
         self._hold(name, -hand.T @ np.asarray(point), hand.T, width / 2)
+        try:
+            yield
+        finally:
+            self.let_go()
+            if really:
+                self._hold(*really)
 
     def _hold(self, name: str, offset: np.ndarray, turn: np.ndarray, closed) -> None:
+        self.holds = (name, offset, turn, closed)
         self.held = self.owner == name
         self.held_qpos = self.model.jnt_qposadr[self.model.body(name).jntadr[0]]
         self.held_offset, self.held_turn = offset, turn
@@ -186,6 +197,7 @@ class ArmSolver:
         return False
 
     def let_go(self) -> None:
+        self.holds: tuple | None = None
         self.held, self.held_qpos = np.zeros(len(self.owner), bool), None
         self.target = np.zeros(len(self.owner), bool)
         self.mine = self.arm_geoms.copy()
@@ -275,7 +287,12 @@ class ArmSolver:
         most, clearance = (np.pi / 2, 0.0) if tip.right_up else (TIP_MOST, TIP_CLEARANCE)
         for angle in np.arange(TIP_STEP, most + 1e-6, TIP_STEP):
             # Lying flat it would twist in the fingers if it were dragged, so that waits until it is well up.
-            drawn = max(angle / most - 1 / 3, 0) * 1.5 * np.array(tip.slide)
+            part = max(angle / most - 1 / 3, 0) * 1.5
+            drawn = part * np.array(tip.slide)
+            if tip.right_up and any(
+                tip.slide
+            ):  # clear of the table meanwhile, or it lags behind and ends up leaning
+                drawn[2] += CLEAR_OF_TABLE * min(1.0, 6 * part, 6 * (1 - part))
             turn = np.zeros(9)
             quat = [np.cos(angle / 2), *(np.sin(angle / 2) * np.array(tip.axis))]
             mujoco.mju_quat2Mat(turn, np.array(quat))
@@ -396,7 +413,7 @@ class ArmSolver:
             else:
                 other = b if self.mine[a] else a
                 if self.target[other]:
-                    room = 0.0
+                    room = clearance  # right up to it at the end, but not brushing past it on the way
                 else:
                     room = max(clearance, GAP) if self.loose[other] else clearance
             if c.dist < room:

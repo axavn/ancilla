@@ -3,12 +3,12 @@
 import numpy as np
 import pytest
 
-from ancilla.grips import WIDEST, grips, solid_size
+from ancilla.grips import WIDEST, grips, lowest, solid_size
 from ancilla.objects import OBJECTS
-from ancilla.reach import ArmSolver
+from ancilla.reach import ArmSolver, hand_down
 from ancilla.scene import TableScene
 
-TOO_WIDE = {"bowl", "napkins"}
+TOO_WIDE = {"napkins"}  # and solid, so there is no rim to hold it by either
 
 
 @pytest.mark.parametrize("name", OBJECTS)
@@ -29,6 +29,24 @@ def test_thin_things_are_held_across_their_thin_side(name):
 def test_round_things_can_be_held_from_any_direction():
     assert grips("can")[0].across is None
     assert grips("mug")[0].across is not None  # its handle is in the way of some
+
+
+def test_the_bowl_is_held_by_its_rim_from_any_side():
+    ways = grips("bowl")
+    assert len(ways) == 12
+    for grip in ways:
+        assert 0.055 < np.hypot(*grip.offset) < 0.078  # on the wall
+        assert grip.width < 0.01
+        assert np.degrees(grip.droop) == pytest.approx(8.5, abs=0.5)  # as much as its wall leans
+        tipped = grip.hand @ hand_down(grip.across).T  # from level to how it hangs: the far side goes down
+        assert (tipped.T @ (*-np.array(grip.offset), 0))[2] < -0.008
+
+
+def test_how_low_a_tilted_thing_reaches():
+    assert lowest("bowl", np.eye(3)) == pytest.approx(0, abs=1e-6)
+    t = np.radians(10)
+    tilted = np.array([[np.cos(t), 0, np.sin(t)], [0, 1, 0], [-np.sin(t), 0, np.cos(t)]])
+    assert lowest("bowl", tilted) == pytest.approx(-0.035 * np.sin(t), abs=0.0005)  # its foot is 7 cm wide
 
 
 def test_the_hand_fits_above_everything_it_holds():

@@ -26,7 +26,7 @@ import numpy as np
 from ancilla import layout as L
 from ancilla.grips import grips
 from ancilla.mover import ON_SPOT, UPRIGHT, Mover
-from ancilla.objects import FIRST_FIVE, OBJECTS, rest_at
+from ancilla.objects import FIRST_FIVE, OBJECTS, is_book, rest_at
 from ancilla.scene import TableScene, random_start
 
 WORKERS = 6
@@ -54,7 +54,11 @@ def fresh_table(objects: tuple[str, ...]) -> TableScene:
 
 
 def makes_sense(thing: str, spot: str) -> bool:
-    return not (thing == "textbook" and L.SPOTS[spot].is_container)
+    """Books don't go in the tub or the bin, and are only put away where there is a row for them. Nor is a bowl rubbish."""
+    place = L.SPOTS[spot]
+    if (thing, spot) == ("bowl", "trash_bin"):  # nor does a hand that holds it by the rim fit in there
+        return False
+    return not (is_book(thing) and (place.is_container or place.put_away and not place.row))
 
 
 def space_at(spot: str, thing: str, start: dict) -> float:
@@ -75,7 +79,8 @@ def judge(env: TableScene, thing: str, spot: str) -> tuple[bool, float, float]:
     """Is it really there, how far off, and how many degrees it is turned from the ideal."""
     rest = rest_at(thing, spot)
     lying = rest is not None and rest is OBJECTS[thing].lies
-    error = L.off_by(spot, env.middle(thing), OBJECTS[thing].radius, lying)
+    upright = rest is not None and rest is OBJECTS[thing].upright
+    error = L.off_by(spot, env.middle(thing), OBJECTS[thing].radius, lying, upright)
     if rest is None:
         return L.is_inside(spot, env.object_pose(thing)[0]), error, 0.0
     lean, turned = rest.misses(env.rotation(thing))
@@ -100,7 +105,7 @@ def attempt(job) -> dict:
     for name, (x, y, turn) in start.items():
         env.place(name, (x, y, 0.001), turn)
     mover = Mover(env)
-    before = {name: env.object_pose(name)[0].copy() for name in env.object_names}
+    before = {name: env.object_pose(name)[0].copy() for name in (*env.object_names, "laptop")}
     result = mover.move(arm, thing, spot) if arm else mover.put(thing, spot)
 
     for _ in range(50):
@@ -128,6 +133,10 @@ def attempt(job) -> dict:
             min(
                 space_at(spot, thing, start),
                 np.inf if arm else max(space_at(place, thing, start) for place in L.PASSING),
+                # a book is turned upright in a clear patch before it goes into the row
+                max(space_at(place.name, thing, start) for place in L.CLEARINGS)
+                if L.SPOTS[spot].row and is_book(thing)
+                else np.inf,
             )
         ),
         "touched": bool(np.linalg.norm(position - before[thing]) > DISTURBED),

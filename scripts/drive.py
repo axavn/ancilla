@@ -7,6 +7,7 @@ uv run python scripts/drive.py --save      saves a short video into outputs/ ins
 In the terminal, type:
   mug dish_tub     move an object to a spot     trash_bin   just send a hand to a spot
   tour     the left arm visits all its spots    home        both arms go back to rest
+  laptop table_right    both arms carry it; laptop usual_place brings it back
   stop     freeze both arms (or press Enter)    resume      allow movement again
   spots    list the spots                       quit
 The arms work out who does it, and pass things across if they have to. Add left or right to choose. Space in the 3D window also switches between stop and resume.
@@ -20,6 +21,7 @@ from pathlib import Path
 
 from ancilla import layout as L
 from ancilla.arms import Arms, Result
+from ancilla.both_hands import LAPTOP
 from ancilla.mover import Mover
 from ancilla.objects import FIRST_FIVE
 from ancilla.scene import TableScene, hide_collision_shapes
@@ -40,13 +42,15 @@ def moves_for(mover: Mover, words: list[str]) -> list[Move] | None:
             ("left", None, "home")
         ]
     arms = [word for word in words if word in L.ARMS]
-    things = [word for word in words if word in mover.env.object_names]
-    places = [word for word in words if word in L.SPOTS or word == "home"]
+    things = [word for word in words if word in (*mover.env.object_names, LAPTOP)]
+    places = [word for word in words if word in (*L.SPOTS, L.USUAL_PLACE, "home")]
     if len(places) != 1 or len(arms) > 1 or len(things) > 1 or len(arms + things + places) != len(words):
         return None
     if places == ["home"]:
         return [(arms[0], None, "home")] if arms and not things else None
     thing = things[0] if things else None
+    if places == [L.USUAL_PLACE] and thing != LAPTOP:
+        return None
     arm = arms[0] if arms else None if thing else L.SPOTS[places[0]].arms[0]
     return [(arm, thing, places[0])]
 

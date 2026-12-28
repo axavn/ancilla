@@ -1,12 +1,14 @@
 """Moving for real: the motors bring the hand to the spot, and Stop stops it."""
 
 import threading
+from itertools import pairwise
 
 import numpy as np
 import pytest
 
 from ancilla import layout as L
 from ancilla.arms import ARRIVED, Arms
+from ancilla.reach import hand_down
 from ancilla.scene import TableScene
 
 
@@ -171,3 +173,21 @@ def test_impossible_requests_are_refused(arms, arm, spot, words):
     result = arms.go_to(arm, spot)
     assert not result.ok
     assert words in result.reason
+
+
+def test_the_way_across_goes_round_what_is_in_between():
+    """A bottle stands between two places low above the table. The straight way hits it, and A* finds one round it."""
+    env = TableScene(objects=("water_bottle",), seed=0)
+    env.reset()
+    env.place("water_bottle", (0.28, -0.20, 0.0))
+    arm = Arms(env).arms["left"]
+    solver, planner = arm.solver, arm.planner
+    solver.see(env.mj[1])
+    begin, end = (next(solver.solutions((0.28, y, 0.12), hand_down(np.pi / 2))).joints for y in (-0.42, 0.02))
+    assert not planner._hop_is_clear(begin, end)
+    legs = planner._around(begin, end)
+    assert legs and len(legs) > 1
+    assert np.allclose(legs[0][0], begin) and np.allclose(legs[-1][-1], end)
+    for leg in legs:
+        for a, b in pairwise(leg):
+            assert planner._hop_is_clear(a, b)

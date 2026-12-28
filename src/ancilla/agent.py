@@ -41,11 +41,14 @@ How to decide:
   and at the back everything else. If you can only guess that they might want something, it goes at the back. Move
   what is in the way, and leave what is already fine where it is.
 - Go by what each object is and the state it is in, not only by its name.
+- Keep things of the same kind together: put them next to each other, not at opposite ends of the desk.
 - Throw something away only if it is clearly rubbish, and put only used dishes in the tub.
 - The arms set things down properly: in front and beside the person, books lie flat, ready to read, and everything
-  faces them. At the back, books stand up. Something loose may be on its edge or face the wrong way, so if it is
-  going to be used, have it moved to a spot, even if it is already close by.
-- A thing that leaves its usual place can't be put back there yet, only on a spot. Move it if it is needed.
+  faces them. At the back, books stand upright in a row, as on a bookshelf, with their spines
+  towards the person. Something loose may be
+  on its edge or face the wrong way, so if it is going to be used, have it moved to a spot, even if it is already close.
+- A thing that leaves its usual place can't be put back there yet, unless `look` says so, only on a spot. Move it if it
+  is needed.
 - If what they want is so unclear that you would be guessing, ask one short question and move nothing until they
   answer. If you can make a sensible choice, make it.
 
@@ -122,7 +125,7 @@ class Agent:
                 "type": "object",
                 "properties": {
                     "object": {"type": "string", "description": "its name, as `look` gives it"},
-                    "spot": {"type": "string", "enum": list(L.SPOTS)},
+                    "spot": {"type": "string", "enum": [*L.SPOTS, L.USUAL_PLACE]},
                 },
                 "required": ["object", "spot"],
             },

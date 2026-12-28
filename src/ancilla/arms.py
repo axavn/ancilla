@@ -11,7 +11,8 @@ call this computed torque control. With DAMPING = 2 * sqrt(STIFFNESS) errors die
 """
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import mujoco
@@ -19,6 +20,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 
 from . import layout as L
+from .eyes import Eyes
 from .paths import Legs, NoPath, Planner
 from .reach import ArmSolver, arm_joints
 from .scene import FINGERS_OPEN, FINGERS_SHUT, TableScene
@@ -51,8 +53,9 @@ class Result:
 class _Leg:
     """One leg with smooth timing: speed rises from zero and returns to zero."""
 
-    def __init__(self, poses: np.ndarray):
-        gaps = np.maximum(np.abs(np.diff(poses, axis=0)).max(axis=1), 1e-6)
+    def __init__(self, poses: np.ndarray, gaps: np.ndarray | None = None):
+        """`gaps` says how long each pose takes compared with the others. Normally that is how far the joints turn."""
+        gaps = _gaps(poses) if gaps is None else gaps
         along = np.concatenate([[0], np.cumsum(gaps)]) / gaps.sum()
         self.curve = CubicSpline(along, poses, bc_type="natural") if len(poses) > 2 else None
         self.poses = poses
@@ -73,6 +76,10 @@ class _Leg:
         else:
             place, slope, bend = self.curve(s), self.curve(s, 1), self.curve(s, 2)
         return place, slope * ds, bend * ds**2 + slope * dds
+
+
+def _gaps(poses: np.ndarray) -> np.ndarray:
+    return np.maximum(np.abs(np.diff(poses, axis=0)).max(axis=1), 1e-6)
 
 
 class _Arm:
@@ -100,12 +107,15 @@ class _Arm:
 class Arms:
     """Both arms. Call tick() over and over to make time pass; go_to() does that for you."""
 
-    def __init__(self, env: TableScene):
+    def __init__(self, env: TableScene, eyes: Eyes | None = None):
         self.model, self.data = env.mj
         mujoco.mj_forward(self.model, self.data)
+        self.eyes = eyes or Eyes(env)  # plans are made from what these see, not from where things really are
+        self.reached_for = 0  # how many times a hand has set off for an object
         self.arms = {name: _Arm(self.model, self.data, name) for name in L.ARMS}
         self._stop = threading.Event()
         self._stops = self._stops_handled = 0  # counted, so a quick resume can't revive a stopped move
+        self._stops_before: int | None = None  # when the command that is being carried out began
         self._mass = np.zeros((self.model.nv, self.model.nv))
 
     # --- stopping -------------------------------------------------------------------------------
@@ -124,15 +134,30 @@ class Arms:
 
     @property
     def stopped(self) -> bool:
-        return self._stop.is_set()
+        """Frozen now, or stopped at some point during this command. Resuming doesn't bring that one back to life."""
+        return self._stop.is_set() or self._stops_before not in (None, self._stops)
+
+    @contextmanager
+    def command(self) -> Iterator[None]:
+        """Everything done in here is one command, which a stop at any moment ends, even between two movements."""
+        if self._stops_before is not None:  # part of a bigger command
+            yield
+            return
+        self._stops_before = self._stops
+        self._obey_stop()  # finish off an older stop now, or the first tick would cancel this new command
+        try:
+            yield
+        finally:
+            self._stops_before = None
 
     def _obey_stop(self) -> None:
         stops = self._stops  # read once: another thread may add to it at any moment
         if stops != self._stops_handled:
             self._stops_handled = stops
-            self._freeze()
+            self.freeze()
 
-    def _freeze(self) -> None:
+    def freeze(self) -> None:
+        """Forget the plans of both arms and hold still, wherever they are."""
         for arm in self.arms.values():
             self._freeze_arm(arm)
 
@@ -173,11 +198,12 @@ class Arms:
         if self.stopped:
             return Result(False, "stopped: the arms are frozen until someone resumes them")
         self._obey_stop()  # finish off an older stop now, or the first tick would cancel this new move
-        arm.solver.see(self.data, target)
+        arm.solver.see(self.eyes.data, target)
         try:
             legs = plan(arm.planner, self.data.qpos[arm.qpos].copy())
         except NoPath as problem:
             return Result(False, str(problem))
+        self.reached_for += bool(target and legs)
         target = arm.solver.at(legs[-1][-1] if legs else arm.hold)[0]
         if self._stops != stops:
             return Result(False, f"stopped before setting off for {goal}")
@@ -253,6 +279,19 @@ class Arms:
         arm.legs = [_Leg(leg) for leg in legs]
         arm.leg_started, arm.behind_since, arm.trouble = self.data.time, None, None
 
+    def start_together(self, paths: dict[str, np.ndarray]) -> None:
+        """Begin one leg with several arms that pass each of their poses at the same moment.
+
+        Left to themselves they would only begin and end together. Carrying one thing between them, their hands were 4 cm
+        too far apart halfway, and dropped it.
+        """
+        gaps = np.max([_gaps(path) for path in paths.values()], axis=0)
+        legs = {name: _Leg(path, gaps) for name, path in paths.items()}
+        for name, leg in legs.items():
+            self.start(name, [])
+            leg.duration = max(leg.duration, *(other.duration for other in legs.values()))
+            self.arms[name].legs = [leg]
+
     def hand(self, name: str) -> np.ndarray:
         """Where a hand really is, measured from the table centre."""
         return self.data.site_xpos[self.arms[name].solver.site] - (0, 0, L.TABLE_HEIGHT)
@@ -320,6 +359,19 @@ class Arms:
             )
             arm.legs = []
             arm.hold = self.data.qpos[arm.qpos].copy()
+
+    def landed_on(self, name: str, thing: str) -> bool:
+        """Has the hand come down on top of this, instead of going down beside it?"""
+        owner = self.arms[name].solver.owner
+        hand = self.arms[name].solver.hand_geoms
+        for contact in self.data.contact[: self.data.ncon]:
+            a, b = int(contact.geom1), int(contact.geom2)
+            touching = hand[a] and owner[b] == thing or hand[b] and owner[a] == thing
+            if (
+                touching and contact.dist < 0 and abs(contact.frame[2]) > 0.5
+            ):  # pushes up or down, not sideways
+                return True
+        return False
 
     def bumps(self, name: str) -> list[str]:
         """Names of the things an arm is touching right now, other than itself."""
