@@ -41,7 +41,7 @@ ALSO_FINE = {("Set up dinner", "mug"): SIDE}
 TIDY = "can you clean things up"  # the owner's own words, for a desk where books had ended up on two sides
 FULL_DESK = (TIDY, "I need to study", "Set up dinner", "Clear the table", "Throw out the garbage")
 ROWS = {name for name, spot in L.SPOTS.items() if spot.row}
-RUBBISH, DISHES = {"can"}, {"mug", "bowl"}
+RUBBISH, DISHES = {"can"}, {"mug", "bowl", "fork", "spoon", "knife"}
 SLIPPED = "the {} slipped out of the hand on the way and is on the table again"
 
 
@@ -74,16 +74,20 @@ def fake_desk(seed: int, full: bool, result: Try) -> FakeDesk:
 
 async def one_try(words: str, seed: int, sim: bool, full: bool) -> Try:
     result, began = Try(words, seed), time.perf_counter()
+    truth: Desk | None = None
     if sim:
+        from ancilla.eyes import Eyes
         from ancilla.scene import TableScene
         from ancilla.simdesk import SimDesk
 
-        desk: Desk = SimDesk(TableScene(None if full else FIRST_FIVE, seed=seed))
+        env = TableScene(None if full else FIRST_FIVE, seed=seed)
+        desk: Desk = SimDesk(env)
+        truth = SimDesk(env, eyes=Eyes(env))  # the arms see things a little wrong, and grading mustn't
     else:
         desk = fake_desk(seed, full, result)
     async with Agent(desk) as agent:
         reply = await agent.say(words)
-        result.ended = {thing.name: thing.spot for thing in desk.look()}
+        result.ended = {thing.name: thing.spot for thing in (truth or desk).look()}
     result.wanted = {move.thing: move.spot for move in reply.moves}
     result.refused = [f"{m.thing} to {m.spot}: {m.outcome.reason}" for m in reply.moves if not m.outcome.ok]
     result.said, result.problem = reply.text, reply.problem

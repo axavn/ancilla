@@ -26,7 +26,21 @@ class Shapes:
         self._count += 1
         ET.SubElement(self.body, "geom", name=f"{self.name}_{kind}{self._count}", **attributes)
 
-    def collide(self, shape: str, size, pos, mass: float, quat=(1, 0, 0, 0)) -> None:
+    def collide(
+        self,
+        shape: str,
+        size,
+        pos,
+        mass: float,
+        quat=(1, 0, 0, 0),
+        friction: float = 1.0,
+        firm: bool = False,
+    ) -> None:
+        """Between two things, the rougher of them decides. So only smooth things can slide over each other.
+
+        `firm` is for light things. In MuJoCo everything creeps a little between the fingers, and a spoon crept 12 mm while
+        it was carried across the table. With contacts that react as fast as the time step allows, it is 2 mm.
+        """
         self._geom(
             "col",
             type=shape,
@@ -36,8 +50,9 @@ class Shapes:
             mass=fmt(mass),
             group="0",
             condim="4",
-            friction="1 0.005 0.0001",
-            solref="0.01 1",
+            friction=f"{friction:g} 0.005 0.0001",
+            solref="0.004 1" if firm else "0.01 1",
+            solmix="1000" if firm else "1",  # where a firm thing touches another, the contact is a firm one
             rgba="0.2 0.7 0.3 0.4",
         )
 

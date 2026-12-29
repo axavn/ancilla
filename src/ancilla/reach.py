@@ -14,12 +14,15 @@ import mujoco
 import numpy as np
 
 from . import layout as L
+from .contacts import find_contacts
+from .objects import OBJECTS
 from .scene import FINGERS_OPEN, HOME
 
 POSITION_TOLERANCE = 0.001  # 1 mm
 ANGLE_TOLERANCE = np.radians(0.5)
 CLEARANCE = 0.02  # while travelling, keep this far from everything else
 GAP = 0.005  # and even close to a spot, keep this far from loose objects
+THIN = 0.002  # around a napkin the fingers shut completely. Planned like that, they would seem to bump into each other
 JOINT_MARGIN = np.radians(3)  # stay this far from every joint limit
 COMFORTABLE = np.radians(20)  # stop looking for a better pose once every joint has this much room
 
@@ -54,6 +57,13 @@ TIP_CLEARANCE = 0.002
 CLEAR_OF_TABLE = 0.015
 
 EVERY_WAY = tuple(np.radians([90, 0, 45, 135, 67.5, 22.5, 157.5, 112.5]))
+
+
+def turn_about(axis: np.ndarray, angle: float) -> np.ndarray:
+    """The rotation about an axis, in radians."""
+    x, y, z = axis
+    cross = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    return np.eye(3) + np.sin(angle) * cross + (1 - np.cos(angle)) * cross @ cross
 
 
 def hand_down(closing: float) -> np.ndarray:
@@ -97,6 +107,10 @@ class ArmSolver:
         self.loose = np.array([model.body_dofnum[model.body_rootid[b]] == 6 for b in model.geom_bodyid])
         self.margins = model.geom_margin.copy()
         self.solid = model.geom_contype > 0
+        self.inside: dict[str, str] = {}  # what stands in what: the fork in its cup
+        names = set(self.owner)
+        self._kept = [(name, OBJECTS[name].kept_in) for name in OBJECTS if name in names]
+        self._kept = [(name, cup) for name, cup in self._kept if cup in names]
         # Until see() is called, loose objects are ignored: that asks about the layout, not today's clutter.
         self.ignored = self.loose & (self.owner != "laptop")  # which is nearly always in its usual place
         self.let_go()
@@ -132,7 +146,20 @@ class ArmSolver:
         self.data.qpos[:] = data.qpos
         self.data.qpos[self.fingers] = fingers
         self.ignored[:] = False
-        self.target = self.owner == (target or "")
+        self.inside = {name: cup for name, cup in self._kept if stands_in(data, name, cup)}
+        # Taking one thing out of a cup, the hand comes close to the cup and to the rest of what is in it.
+        cup = self.inside.get(target or "")
+        with_it = [
+            target or "",
+            cup,
+            *(name for name, its_cup in self.inside.items() if cup and its_cup == cup),
+        ]
+        self.target = np.isin(self.owner, [name for name in with_it if name])
+        # Whatever stands in a cup goes along with it.
+        taken = {target, self.holds[0] if self.holds else None}
+        self.ignored |= np.isin(
+            self.owner, [name for name, its_cup in self.inside.items() if its_cup in taken]
+        )
 
     def situation(self) -> tuple:
         """Everything that decides what this arm can reach right now. Equal means that nothing has changed."""
@@ -155,7 +182,8 @@ class ArmSolver:
         """From now on, treat an object as part of the hand, held just as it is held in `data`."""
         body, hand = self.model.body(name).id, data.site_xmat[self.site].reshape(3, 3)
         offset = hand.T @ (data.xpos[body] - data.site_xpos[self.site])
-        self._hold(name, offset, hand.T @ data.xmat[body].reshape(3, 3), data.qpos[self.fingers].copy())
+        closed = np.maximum(data.qpos[self.fingers], THIN / 2)
+        self._hold(name, offset, hand.T @ data.xmat[body].reshape(3, 3), closed)
 
     @contextmanager
     def imagine_carrying(self, name: str, point, hand: np.ndarray, width: float) -> Iterator[None]:
@@ -338,7 +366,7 @@ class ArmSolver:
         self.data.qpos[start : start + 7] = [*(np.asarray(position) + (0, 0, L.TABLE_HEIGHT)), *quat]
         mujoco.mj_kinematics(self.model, self.data)
         self._watch(self.owner == name)
-        mujoco.mj_collision(self.model, self.data)
+        find_contacts(self.model, self.data)
         self._watch(self.mine)
         found = set()
         for c in self.data.contact[: self.data.ncon]:
@@ -349,7 +377,11 @@ class ArmSolver:
             if self.owner[other] != "table" and not self.arm_geoms[other] and c.dist < GAP:
                 found.add(str(self.owner[other]))
         self.data.qpos[start : start + 7] = before
-        return sorted(found)
+        return self.without_contents(found)
+
+    def without_contents(self, names) -> list[str]:
+        """Sorted, and without what stands in a cup that is itself among them."""
+        return sorted(name for name in names if self.inside.get(name) not in names)
 
     def _descend(self, q, target, rotation, exact: bool = False) -> Reach | None:
         jacp, jacr = np.zeros((3, self.model.nv)), np.zeros((3, self.model.nv))
@@ -400,7 +432,7 @@ class ArmSolver:
         return hits
 
     def _hits(self, clearance: float) -> list[tuple[str, str]]:
-        mujoco.mj_collision(self.model, self.data)
+        find_contacts(self.model, self.data)
         hits = []
         for c in self.data.contact[: self.data.ncon]:
             a, b = int(c.geom1), int(c.geom2)
@@ -419,6 +451,12 @@ class ArmSolver:
             if c.dist < room:
                 hits.append((str(self.owner[a]), str(self.owner[b])))
         return hits
+
+
+def stands_in(data: mujoco.MjData, name: str, cup: str) -> bool:
+    """Is this thing's lower end inside that cup?"""
+    foot = data.body(cup).xmat.reshape(3, 3).T @ (data.body(name).xpos - data.body(cup).xpos)
+    return bool(np.hypot(foot[0], foot[1]) < OBJECTS[cup].core and 0 <= foot[2] < OBJECTS[cup].height)
 
 
 def arm_joints(model: mujoco.MjModel, arm: str) -> np.ndarray:

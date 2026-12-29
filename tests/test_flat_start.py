@@ -7,11 +7,11 @@ import pytest
 
 from ancilla import layout as L
 from ancilla.desk import FakeDesk
-from ancilla.flat import EDGE, Lying
-from ancilla.grips import solid_size
+from ancilla.eyes import Eyes
+from ancilla.flat import Lying, Shove
 from ancilla.mover import Mover
 from ancilla.objects import OBJECTS
-from ancilla.scene import TableScene
+from ancilla.scene import TableScene, lived_in_desk
 
 
 def flat(thing: str, x: float, y: float, askew: float, *others: str) -> TableScene:
@@ -46,10 +46,10 @@ def test_a_flat_book_goes_into_the_row(thing, x, y, askew):
 
 
 def test_what_is_in_the_way_is_named_before_the_book_is_touched():
-    env = TableScene(seed=9)
+    env = TableScene(lived_in_desk(np.random.default_rng(31), loose=5), seed=31)
     before = env.object_pose("textbook")[0].copy()
     result = Mover(env).put("textbook", "back_left")
-    assert not result.ok and "because of the pill_bottle" in result.reason, result.reason
+    assert not result.ok and "because of the calculator" in result.reason, result.reason
     assert np.linalg.norm(env.object_pose("textbook")[0] - before) < 0.002
 
 
@@ -59,21 +59,62 @@ def test_the_agent_is_told_that_loose_books_lie_flat():
 
 
 @pytest.mark.parametrize(
-    ("book", "y", "turn"),
+    ("book", "x", "y", "turn"),
     [
-        ("novel", 0.17, 10),
-        ("novel", 0.30, 6),
-        ("cookbook", -0.02, -8),
-        ("cookbook", -0.30, -6),
-        ("textbook", 0.17, 9),
+        ("novel", 0.40, 0.17, 10),  # sticks out over the edge already
+        ("cookbook", 0.45, -0.30, -6),
+        ("textbook", 0.42, 0.17, 9),
+        ("novel", 0.31, -0.45, 0),  # out of reach for the other arm
     ],
 )
-def test_a_crooked_book_at_the_edge_is_stood_up_or_laid_back_but_never_falls_off(book, y, turn):
-    """In line with a crooked book, the hand hit the edge of the table. And swung up crooked, books fell off it."""
-    length = solid_size(book)[0]
-    env = flat(book, EDGE + 0.07 - length / 2, y, turn)
+def test_a_flat_book_is_never_pushed_over_the_edge(book, x, y, turn):
+    """The hands stand it up on the table. If it lies too close to the edge or too far aside, it is pushed away from there."""
+    env = flat(book, x, y, turn)
+    mover, fronts = Mover(env), []
+
+    def look():
+        if mover._lying(book) and not mover.tilter.carrying:
+            fronts.append(mover._lie_of(book).sticks_out)
+
+    result = mover.put(book, "back_left", look)
+    assert result.ok, result.reason
+    assert max(fronts) < max(fronts[0], 0) + 0.01
+
+
+@pytest.mark.parametrize("off", [-0.010, 0.010])
+def test_the_hands_find_the_hinge_of_a_book_that_was_seen_in_the_wrong_place(off):
+    """Going around the wrong point used to lift a light book off the table, and then it stopped turning."""
+    env = flat("novel", 0.27, -0.05, 0)
+    mover = Mover(env, Eyes(env, 1e-9, 1e-9))
+    mover.eyes._mistake("novel", np.array([off, 0, 0]), 0.0)
+    height = []
+    assert mover.tilter.stand_up("novel", lambda: height.append(env.bottom("novel"))) is None
+    assert mover._upright("novel") and max(height) < 0.002
+
+
+def test_a_book_that_will_not_come_up_straight_is_laid_down_again(monkeypatch):
+    env = flat("novel", 0.27, -0.05, 0)
     mover = Mover(env)
-    result = mover.put(book, "back_left")
-    assert env.middle(book)[2] > 0, "it fell off the table"
-    assert result.ok or "so close to the edge" in result.reason, result.reason
-    assert not any(mover.holding.values())
+    monkeypatch.setattr(mover.tilter, "_straighten", lambda on_tick: None)
+    monkeypatch.setattr("ancilla.tilting.STANDS", -1.0)  # nothing is straight enough
+    result = mover.put("novel", "back_left")
+    assert not result.ok and "laid down again" in result.reason
+    assert mover._lying("novel") and not mover.tilter.carrying
+
+
+def test_the_hands_do_not_slide_off_the_thin_notebook():
+    """Leaning far over, a fist only touches the edge of something 15 mm thick, and slides off on the way up."""
+    env = TableScene(("notebook",), seed=0)
+    env.lay("notebook", (0.31, -0.21, 0.001), OBJECTS["notebook"].lies)
+    result = Mover(env).put("notebook", "back_left")
+    assert result.ok, result.reason
+
+
+@pytest.mark.parametrize("askew", [0.12, -0.2])
+def test_a_push_does_not_jam_the_thin_notebook(askew):
+    """The fingertips lean forwards. Facing even slightly down, they would press it onto the table instead."""
+    env = TableScene(("notebook",), seed=0)
+    env.lay("notebook", (0.35, 0.41, 0.001), replace(OBJECTS["notebook"].lies, angled=np.degrees(askew)))
+    mover = Mover(env)
+    assert mover._push("notebook", Shove((0.0, -1.0), -0.09), 0, None) is None
+    assert env.middle("notebook")[1] < 0.05

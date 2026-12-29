@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from ancilla import layout as L
+from ancilla.arms import Result
 from ancilla.eyes import Eyes
 from ancilla.mover import Mover
 from ancilla.scene import TableScene
@@ -114,12 +115,21 @@ def test_a_stop_is_not_tried_again(env):
     assert "stopped" in result.reason and mover.arms.reached_for == 1
 
 
-def test_a_grip_that_leads_nowhere_is_let_go_of_and_taken_again():
-    """Gripped a little off its middle, this novel can't be laid down there. It is still standing on the table then."""
-    env = TableScene(seed=35)
-    mover = Mover(env, Eyes(env, 0.004, 2.0, seed=35), tries=3)
-    result = mover.put("novel", "left_side")
+def test_a_grip_that_leads_nowhere_is_let_go_of_and_taken_again(monkeypatch):
+    """Gripped a little off its middle, a thing sometimes can't be carried on. It is still standing on the table then."""
+    env = TableScene(("mug",), seed=0)
+    env.place("mug", START)
+    mover, held = Mover(env, Eyes(env, 0.004, 2.0, seed=35), tries=3), []
+    really = mover._carry_over
+
+    def first_time_no_way(arm, thing, *rest):
+        held.append(mover.holding[arm])
+        return Result(False, "no way on") if len(held) == 1 else really(arm, thing, *rest)
+
+    monkeypatch.setattr(mover, "_carry_over", first_time_no_way)
+    result = mover.put("mug", "left_side")
     assert result.ok, result.reason
+    assert held == ["mug", "mug"]
     assert not any(mover.holding.values())
 
 
@@ -151,3 +161,34 @@ def test_after_landing_on_something_the_hand_gets_out_of_its_way():
     result = mover.put("mug", "back_left")
     assert "came down on top of the mug" in result.reason
     assert env.object_pose("mug")[1] < 2 and mover.arms.hand("left")[2] > 0.2
+
+
+@pytest.mark.parametrize("thing", ["ipad", "notebook"])
+def test_what_stands_in_the_rack_is_seen_in_line_with_its_slot(thing):
+    """Seen a few millimetres to the side it would seem to be stuck in the wood, and could never be taken out."""
+    env = TableScene(("ipad", "notebook"), seed=0)
+    eyes, along = Eyes(env, 0.004, 2.0, seed=5), []
+    across = np.array([np.cos(L.RACK_TURN), np.sin(L.RACK_TURN)])
+    for _ in range(200):
+        eyes.look()
+        off = (eyes.middle(thing) - L.HOMES[thing][:3])[:2]
+        assert abs(off @ across) < 1e-6
+        askew = eyes.object_turn(thing) - L.HOMES[thing][3]
+        assert abs(np.arctan2(np.sin(askew), np.cos(askew))) < 1e-6
+        along.append(off @ (-across[1], across[0]))
+    assert np.std(along) == pytest.approx(0.004, abs=0.0008)  # that is still a matter of seeing
+    env.place(thing, (0.3, 0.1, 0.0))
+    spread = []
+    for _ in range(200):
+        eyes.look()
+        spread.append((eyes.middle(thing) - env.middle(thing))[:2] @ across)
+    assert np.std(spread) == pytest.approx(
+        0.004, abs=0.0008
+    )  # out of the rack it is as uncertain as anything
+
+
+@pytest.mark.parametrize("thing, spot", [("ipad", "table_centre"), ("notebook", "table_left")])
+def test_they_come_out_of_the_rack_although_they_are_seen_slightly_wrong(thing, spot):
+    env = TableScene(tuple(L.HOMES), seed=1)
+    result = Mover(env, Eyes(env, 0.004, 2.0, seed=1), 3).put(thing, spot)
+    assert result.ok, result.reason

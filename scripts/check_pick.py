@@ -26,7 +26,7 @@ import numpy as np
 from ancilla import layout as L
 from ancilla.grips import grips
 from ancilla.mover import ON_SPOT, UPRIGHT, Mover
-from ancilla.objects import FIRST_FIVE, OBJECTS, is_book, rest_at
+from ancilla.objects import FIRST_FIVE, OBJECTS, is_book, lies_there, rest_at
 from ancilla.scene import TableScene, random_start
 
 WORKERS = 6
@@ -63,7 +63,7 @@ def makes_sense(thing: str, spot: str) -> bool:
 
 def space_at(spot: str, thing: str, start: dict) -> float:
     """Table left between the object, if it stood on the spot, and its nearest neighbour. Below 0: overlap."""
-    lying = rest_at(thing, spot) is OBJECTS[thing].lies and not L.PLACES[spot].is_container
+    lying = lies_there(thing, spot)
     x, y, _ = L.release_points(spot, lying=True)[0] if lying else L.PLACES[spot].position
     return min(
         (
@@ -78,7 +78,7 @@ def space_at(spot: str, thing: str, start: dict) -> float:
 def judge(env: TableScene, thing: str, spot: str) -> tuple[bool, float, float]:
     """Is it really there, how far off, and how many degrees it is turned from the ideal."""
     rest = rest_at(thing, spot)
-    lying = rest is not None and rest is OBJECTS[thing].lies
+    lying = lies_there(thing, spot)
     upright = rest is not None and rest is OBJECTS[thing].upright
     error = L.off_by(spot, env.middle(thing), OBJECTS[thing].radius, lying, upright)
     if rest is None:

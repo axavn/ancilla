@@ -13,6 +13,7 @@ import numpy as np
 
 from . import furniture
 from . import layout as L
+from .contacts import carefully
 from .objects import OBJECTS, Rest, add_object, is_book
 from .shapes import Shapes, fmt
 
@@ -162,7 +163,7 @@ class TableScene(Reads):
         ET.SubElement(laptop, "freejoint", name="laptop_joint")  # it can be carried, by both arms together
         furniture.laptop(Shapes(laptop, self._asset))
         furniture.lamp(self._static("lamp", *L.LAMP))
-        furniture.rack(self._static("rack", *L.RACK))
+        furniture.rack(self._static("rack", *L.RACK, turn=L.RACK_TURN))
 
     # --- starting a run -------------------------------------------------------------------------
 
@@ -178,21 +179,37 @@ class TableScene(Reads):
             for k in (1, 2):
                 self.data.joint(f"{side}/finger_joint{k}").qpos = FINGERS_OPEN
             self.data.actuator(f"{side}/fingers").ctrl = FINGERS_OPEN
-        for name in set(self.object_names) & set(L.HOMES):
+        for name in filter(L.HOMES.get, self.object_names):  # the cup before what stands in it
             x, y, z, turn = L.HOMES[name]
-            self.place(name, (x, y, z + 0.001), turn)
+            if OBJECTS[name].kept_in in self.object_names:
+                self.stand_in(name)
+            elif OBJECTS[name].flat:
+                self.lay(name, (x, y, z + 0.0002), OBJECTS[name].lies)
+            else:
+                self.place(name, (x, y, z + 0.001), turn)
         for name, (x, y, turn) in random_start(self.object_names, self.rng).items():
             if is_book(name):  # lying about, more or less straight
                 askew = MOST_ASKEW * turn / np.pi
                 self.lay(name, (x, y, 0.001), replace(OBJECTS[name].lies, angled=askew))
             else:
                 self.place(name, (x, y, 0.001), turn)
-        mujoco.mj_forward(self.model, self.data)
+        carefully(mujoco.mj_forward, self.model, self.data)
 
     def place(self, name: str, position, turn: float = 0.0) -> None:
         """Put an object somewhere instantly (for setting up a scene, never for the arms to cheat with)."""
         x, y, z = position
         self.set_pose(name, [x, y, z + L.TABLE_HEIGHT, np.cos(turn / 2), 0, 0, np.sin(turn / 2)])
+
+    def stand_in(self, name: str) -> None:
+        """Put a fork or a pen in its cup, leaning against its own side of the rim."""
+        (x, y, _, side), lean = L.HOMES[name], L.LEANS_IN_CUP
+        cup, at_home = self.data.body(OBJECTS[name].kept_in).xpos, L.HOMES[OBJECTS[name].kept_in]
+        from_middle = np.hypot(x - at_home[0], y - at_home[1])
+        out, quat = np.array([np.cos(side), np.sin(side), 0.0]), np.zeros(4)
+        tilted = np.array([[np.cos(lean), 0, np.sin(lean)], [0, 1, 0], [-np.sin(lean), 0, np.cos(lean)]])
+        around = np.array([[out[0], -out[1], 0], [out[1], out[0], 0], [0, 0, 1]])
+        mujoco.mju_mat2Quat(quat, (around @ tilted).ravel())
+        self.set_pose(name, [*(cup + from_middle * out + (0, 0, L.CUP_FLOOR + 0.001)), *quat])
 
     def lay(self, name: str, position, rest: Rest) -> None:
         """Like place(), but resting any way: its middle goes above this point, its lowest side on it."""
@@ -293,9 +310,7 @@ def _panda() -> mujoco.MjSpec:
     return panda
 
 
-MOST_ASKEW = (
-    20.0  # degrees. A flat book turned further than flat.SQUARE can't be pushed to the edge of the table
-)
+MOST_ASKEW = 20.0  # degrees. A flat book turned further than flat.SQUARE can't be pushed aside squarely
 LOOSE = tuple(name for name in OBJECTS if name not in L.HOMES)  # these start scattered over the front
 
 

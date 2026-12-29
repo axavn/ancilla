@@ -15,6 +15,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 
 from ancilla import layout as L
+from ancilla.napkins import STACK
 
 WORKERS = 6
 _solvers = {}
@@ -64,6 +65,8 @@ def _hand_to_everything(seed: int | None) -> dict[str, dict[str, str | None]]:
     for name in env.object_names:
         if is_book(name) and name not in L.HOMES:
             continue  # it lies flat, and no hand gets hold of that from above. check_grips.py --desk covers those
+        if OBJECTS[name].flat or name == STACK:
+            continue  # the same goes for napkins, and cutlery stands in a cup. See check_cutlery.py
         kind, turn, answers[name] = OBJECTS[name], env.object_turn(name), {}
         place = env.object_pose(name)[0]
         height = kind.height + 0.01 if name == TOO_WIDE else max(kind.height - 0.02, 0.008)

@@ -13,23 +13,33 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from itertools import product
 
-import mujoco
 import numpy as np
 
 from . import layout as L
 from .arms import Arms, Result
 from .both_hands import LAPTOP, BothHands
 from .eyes import Eyes
-from .flat import AT_LEAST, EDGE, PUSH, RISE, SQUARE, STANDS_IN, Lying, pinch, push
-from .grips import Grip, grips, lowest, solid_size
-from .objects import OBJECTS, Rest, is_book, rest_at
+from .flat import (
+    PUSH,
+    RISE,
+    Lying,
+    Shove,
+    pinch,
+    push,
+)
+from .grips import Grip, grips, level_grip, lowest, solid_size
+from .napkins import ENOUGH, PRESS, TIPS, on_stack, on_top_of, slid, slide
+from .objects import NAPKINS, OBJECTS, STICKS_OUT, Rest, is_book, lies_there, rest_at
 from .paths import TRAVEL_HEIGHT, Closing, Legs, NoPath
-from .reach import Tip, hand_down
+from .reach import Tip, hand_down, stands_in
 from .scene import HOME, TableScene
+from .tilting import TiltUp
 from .upright import HOLDS, OnEdge, Swing, reach_for, swings
 
 ON_SPOT = 0.02  # an object counts as placed if its middle is within 2 cm of the spot...
 UPRIGHT = 10.0  # ...and it leans less than this many degrees
+TOO_FAR_APART = 0.003  # the fingers, if there is another fork between them. One is 6 mm thick
+UPRIGHT_IN_CUP = 25.0  # cutlery and pens lean on the rim, and the last one in a cup up to 23 degrees
 ON_TABLE = 0.005  # something this low hasn't been lifted yet
 TILTED = np.radians(0.5)  # turned this much in the hand, likewise
 CREPT = 0.003  # moved this far in the hand, it is worth working out again where to put it down
@@ -43,12 +53,23 @@ THINNEST = 0.012  # anything thinner doesn't stay up on its edge: the iPad
 HAND_ROOM = 0.10  # the level hand needs about this much beyond the end of a book
 CLEARINGS_TRIED = 8  # after so many patches that don't work out, the others won't either
 BLOCKED = "because of the"  # how a reason that names what is in the way goes on
-LEANS_OVER = 0.005  # a book whose top is further than this beside its bottom is straightened first
-# Both measured on 450 books that were stood up near the edge of the table and let go of, of which 6 fell off:
-JOLT = 0.3  # metres a radian: how much further out a book ends up for every bit that its front hangs high
-BALANCES_IN = 0.015  # it stays on the table if its middle is then still this far from the edge
+ENDS_UP_OFF = 0.005  # a book that is stood up ends this far from where it was planned, along x and along y
+MOST_NUDGES = 5
+LEAST_NUDGE = 0.02  # a push shorter than this isn't worth it
+# Places to stand a book up from: this far apart, and between these limits.
+APART, BACK, ASIDE_MOST = 0.05, 0.12, 0.27
+PUSH_COSTS = 0.15  # one push more is worth this much extra way
+PLACES_TRIED = 15  # planning takes about a second for each
 NEARLY = 0.1  # radians: an arm this close to a pose of its plan is still on it
 LET_HANG = 0.03  # lift something this far to see how it hangs
+OFF_THE_RIM = 0.0005  # the fingertips stay this far above the rim of a cup
+PAST_THE_CUP = 0.02  # pull cutlery out until it is this far above the cup and everything in it
+# Something light is let go of by opening each finger only this much further, and sliding them out from around it. If they
+# opened all the way, it would drop, and a spoon held by one side of its head would roll over.
+# The steeper it still is then, the more room it needs to settle down flat between them, or it jams and is dragged along.
+A_CRACK = 0.006
+PADS = 0.022  # how long the fingertips are
+SLIDES = 3  # how often to slide a napkin before giving up
 
 OnTick = Callable[[], None] | None
 Point = tuple[float, float, float]
@@ -83,6 +104,7 @@ class Mover:
         self.env, self.arms, self.tries = env, Arms(env, eyes), tries
         self.eyes = self.arms.eyes  # everything here is judged by what these see. Only tests look at `env`
         self.both = BothHands(self.arms)
+        self.tilter = TiltUp(self.arms)
         self.holding: dict[str, str | None] = dict.fromkeys(L.ARMS)
         self._grip: Grip | None = None  # the grip chosen for the object about to be picked up
         self._exact = False  # must the hand be turned just so, or is half a turn further as good?
@@ -101,6 +123,7 @@ class Mover:
             return (
                 self._undo_halfway(on_tick)
                 or self._book_move([arm], thing, spot, on_tick)
+                or self._from_stack([arm], thing, spot, on_tick)
                 or self._stand_up([arm], thing, spot, on_tick)
                 or self._refused(arm, thing, spot, on_tick)
                 or self._pick(arm, thing, on_tick)
@@ -155,7 +178,11 @@ class Mover:
         """
         if self.arms.stopped or self.both.carrying:
             return None  # whoever is next says so
-        if problem := self.both.step_away(on_tick):
+        if self.tilter.carrying:
+            if problem := self.tilter.lay_back(on_tick):
+                return problem
+            self._wait_until_still(self.tilter.thing, on_tick)
+        if problem := self.both.step_away(on_tick) or self.tilter.step_away(on_tick):
             return problem
         if self._halfway is None:
             return None
@@ -216,7 +243,9 @@ class Mover:
         y = self.eyes.object_pose(thing)[0][1]
         arms = sorted(L.ARMS, key=lambda arm: abs(L.ARM_BASE[arm][1] - y))
         arms = [arm for arm in arms if self.holding[arm] == thing] or arms
-        if done := self._book_move(arms, thing, spot, on_tick):
+        if done := self._book_move(arms, thing, spot, on_tick) or self._from_stack(
+            arms, thing, spot, on_tick
+        ):
             return done
         return self._stand_up(arms, thing, spot, on_tick) or self._carry(arms, thing, spot, on_tick)
 
@@ -234,14 +263,14 @@ class Mover:
                 problem = refused
         held = thing in self.holding.values()
         fallen = not held and not (self._standing(thing) or self._lying(thing) or self._upright(thing))
-        if fallen or not self._grips(thing, spot):  # neither arm can hold it, so passing it across is no help
+        if fallen or thing in NAPKINS or not self._grips(thing, spot):  # passing it across is no help
             return problem
         for giver in arms:
             taker = next(arm for arm in L.ARMS if arm != giver)
             if self.holding[taker]:
                 continue
             no_way_in = []
-            for grip in self._grips(thing, spot):
+            for grip in self._grips(thing, spot, passed_on=True):
                 no_way_in.append(self._no_way_in(taker, thing, spot, grip))
                 if no_way_in[-1] is None:  # one is enough
                     break
@@ -301,15 +330,24 @@ class Mover:
         if not held and self._check(thing, spot).ok:
             return Result(True, f"the {thing} is already {self._at(spot)}", self._check(thing, spot).error)
         if not held and not (self._standing(thing) or self._lying(thing) or self._upright(thing)):
-            return Result(False, f"the {thing} has fallen over, and I can only pick it up standing")
+            how = (
+                "leaning against something, and I can only pick it up lying flat"
+                if OBJECTS[thing].flat
+                else ""
+            )
+            return Result(
+                False,
+                f"the {thing} {'is ' + how if how else 'has fallen over, and I can only pick it up standing'}",
+            )
         taken = self._already_on(spot, thing)
         if taken:
             return Result(False, f"{spot} is already taken by the {' and the '.join(taken)}")
         return None
 
     def _standing(self, thing: str) -> bool:
-        """Upright, or for a book, also on its other long edge."""
-        return OBJECTS[thing].stands.misses(self.eyes.rotation(thing))[0] < UPRIGHT
+        """Upright, or for a book, also on its other long edge. Cutlery in its cup only has to be roughly upright."""
+        most = UPRIGHT_IN_CUP if OBJECTS[thing].kept_in and self.in_cup(thing) else UPRIGHT
+        return OBJECTS[thing].stands.misses(self.eyes.rotation(thing))[0] < most
 
     def _lying(self, thing: str) -> bool:
         """Flat on one of its covers. Only for things that belong like that when they are in use."""
@@ -325,7 +363,7 @@ class Mover:
         """How it will rest there, in the words of layout.py."""
         kind, rest = OBJECTS[thing], rest_at(thing, spot)
         return {
-            "lying": rest is not None and rest is kind.lies,
+            "lying": lies_there(thing, spot),
             "upright": is_book(thing) and rest is kind.upright,
         }
 
@@ -380,6 +418,11 @@ class Mover:
     def _where_to_grip(self, thing: str, grip: Grip) -> tuple[np.ndarray, Closing]:
         """The place on the table under the hand, and which way the hand is turned, to grip it as it stands now."""
         turn = self.eyes.object_turn(thing)
+        if OBJECTS[thing].flat:  # it leans in its cup, or lies on its side
+            (point, hand), rotation = self._hold_of(thing, grip), self.eyes.rotation(thing)
+            across = (rotation @ hand)[:, 0]
+            place = self.eyes.object_pose(thing)[0] + rotation @ point - (0, 0, grip.height)
+            return place, (float(np.arctan2(across[1], across[0])),)
         (x, y), c, s = grip.offset, np.cos(turn), np.sin(turn)
         place = self._base(thing) + (c * x - s * y, s * x + c * y, 0)
         return place, None if grip.across is None else (float(grip.across + turn),)
@@ -390,19 +433,48 @@ class Mover:
         off_middle = any(np.hypot(*grip.offset) > ON_SPOT / 2 for grip in grips(thing))
         return off_middle or rest is not None and rest.away is not None
 
-    def _grips(self, thing: str, spot: str) -> list[Grip]:
-        """The grips to try, best first.
+    def _hold_of(self, thing: str, grip: Grip) -> tuple[np.ndarray, np.ndarray]:
+        """Where the hand would hold it, and how it would be turned, both seen from the object as it rests now."""
+        rotation, kind = self.eyes.rotation(thing), OBJECTS[thing]
+        point, hand = np.array([*grip.offset, grip.height]), grip.hand
+        if grip.level:
+            over = (
+                np.diag([1.0, -1.0, -1.0]) if self._lying(thing) and rotation[2, 1] > 0 else np.eye(3)
+            )  # face down
+            up = over @ (0, solid_size(thing)[1] / 2 - grip.height, 0)
+            return up + (0, 0, kind.height / 2), over @ hand
+        if kind.flat:  # leaning in its cup, and the hand comes straight down all the same
+            return point, rotation.T @ hand_down((grip.across or 0.0) + self.eyes.object_turn(thing))
+        if rotation[2, 2] < 0:  # it stands on its other edge
+            over = np.diag([1.0, -1.0, -1.0])
+            return over @ point + (0, 0, kind.height), over @ hand
+        return point, hand
+
+    def in_cup(self, thing: str) -> bool:
+        """Does it stand in a cup, with other things or alone?"""
+        cup = OBJECTS[thing].kept_in
+        return cup in self.eyes.object_names and stands_in(self.eyes.data, thing, cup)
+
+    def _grips(self, thing: str, spot: str, passed_on: bool = False) -> list[Grip]:
+        """The grips to try, best first. With `passed_on`, for when the other arm has laid it down in between.
 
         A grip feels the same after half a turn of the hand. But the wrist only turns so far, so which of the
         two it was can decide whether the object can still be put down facing the right way.
         """
+        level = OBJECTS[thing].kept_in and (passed_on or self._lying(thing))
+        ways = (level_grip(thing),) if level else grips(thing)
+        if not level and self.in_cup(thing):
+            ways = [replace(grip, height=self._above_rim(thing, grip.height)) for grip in ways]
         if not self._way_round_matters(thing, spot):
-            return list(grips(thing))
-        return [
-            replace(grip, across=(grip.across or 0.0) + half)
-            for grip in grips(thing)
-            for half in (0.0, np.pi)
-        ]
+            return list(ways)
+        return [replace(grip, across=(grip.across or 0.0) + half) for grip in ways for half in (0.0, np.pi)]
+
+    def _above_rim(self, thing: str, height: float) -> float:
+        """How far up to grip what stands in a cup. The more it leans, the lower it sits, and the hand would hit the rim."""
+        cup, origin = OBJECTS[thing].kept_in, self.eyes.object_pose(thing)[0]
+        rim = self.eyes.object_pose(cup)[0][2] + OBJECTS[cup].height - STICKS_OUT + TIPS + OFF_THE_RIM
+        needed = (rim - origin[2]) / self.eyes.rotation(thing)[2, 2]
+        return float(np.clip(needed, height, OBJECTS[thing].height - TIPS))
 
     def _no_way_in(
         self, arm: str, thing: str, spot: str, grip: Grip, start: np.ndarray | None = None
@@ -414,15 +486,18 @@ class Mover:
         """
         solver = self.arms.arms[arm].solver
         solver.see(self.eyes.data, target=thing)
-        point, hand = np.array([*grip.offset, grip.height]), grip.hand
-        if self.eyes.rotation(thing)[2, 2] < 0:  # it stands on its other edge
-            over = np.diag([1.0, -1.0, -1.0])
-            point, hand = over @ point + (0, 0, OBJECTS[thing].height), over @ hand
+        point, hand = self._hold_of(thing, grip)
         with solver.imagine_carrying(thing, point, hand, grip.width):
             try:
+                planner = self.arms.arms[arm].planner
+                if start is not None and OBJECTS[thing].flat:
+                    if self.in_cup(thing):
+                        start = planner.pull_out(start, OBJECTS[thing].height + PAST_THE_CUP)[-1][-1]
+                        solver.see(self.eyes.data, target=thing)
+                    self._goal = self._find_room(arm, thing, spot, start)
+                    return None
                 self._goal = self._find_room(arm, thing, spot)
                 if start is not None:
-                    planner = self.arms.arms[arm].planner
                     if grip.droop:  # it only hangs like this once it is off the table
                         start = planner.lift_by(start, LET_HANG)[-1][-1]
                         solver.see(self.eyes.data, target=thing)
@@ -431,8 +506,11 @@ class Mover:
                 return str(no_way)
         return None
 
-    def _find_room(self, arm: str, thing: str, spot: str) -> Goal:
-        """How exactly to let go, for a hand that holds the object or is imagined to. Emptiest place first."""
+    def _find_room(self, arm: str, thing: str, spot: str, joints: np.ndarray | None = None) -> Goal:
+        """How exactly to let go, for a hand that holds the object or is imagined to. Emptiest place first.
+
+        With `joints`, the pose the arm is in, only ways that it can get to from there.
+        """
         solver = self.arms.arms[arm].solver
         self._planned_hold = solver.held_offset.copy(), solver.held_turn.copy()
         inside = [
@@ -441,15 +519,18 @@ class Mover:
             if L.PLACES[spot].is_container and L.is_inside(spot, position)
         ]
 
-        def crowding(point: Point) -> float:
-            return -min((np.hypot(*(position - point)[:2]) for position in inside), default=0.0)
+        def crowding(point: Point) -> tuple[float, float]:
+            aside = (
+                abs(point[1] - L.ARM_BASE[arm][1]) if lying else 0.0
+            )  # the centre has a place for each arm
+            return -min((np.hypot(*(position - point)[:2]) for position in inside), default=0.0), aside
 
         problem = None
         rest = rest_at(thing, spot)
-        lying = rest is not None and rest is OBJECTS[thing].lies
+        lying = lies_there(thing, spot)
         for point in sorted(L.release_points(spot, OBJECTS[thing].radius, lying), key=crowding):
             if lying:
-                goals, in_the_way = self._laid_down(arm, thing, point)
+                goals, in_the_way = self._laid_down(arm, thing, rest, point)
                 if in_the_way:
                     reason = f"there is no room to lay the {thing} flat on {spot} because of the "
                     problem = problem or NoPath(reason + " and the ".join(in_the_way), in_the_way)
@@ -467,12 +548,14 @@ class Mover:
                         goal.tip,
                         explain=problem is None,
                     )
+                    if joints is not None:
+                        self._carry_to(self.arms.arms[arm].planner, joints, spot, goal)
                     return goal
                 except NoPath as no_way:
                     problem = problem or no_way
-        if inside and problem.blockers:
+        if inside and problem and problem.blockers:
             raise NoPath(f"there is no room left in the {spot} for the {thing}", problem.blockers)
-        raise problem
+        raise problem or NoPath(f"the {thing} lies face down, and I can't turn it over")
 
     def _upside_down(self, arm: str) -> bool:
         """Is the book in the hand held by the edge it used to stand on?"""
@@ -489,6 +572,8 @@ class Mover:
     def _set_down(self, arm: str, thing: str, rest: Rest | None, point: Point) -> list[Goal]:
         """Ways to stand what the hand holds here, facing the right way if there is one."""
         solver, kind, surface = self.arms.arms[arm].solver, OBJECTS[thing], point[2]
+        if rest is None and self._held_level(arm):
+            return [Goal(point, OVER_RIM)]
         above = -INTO_CONTAINER if rest is None else SET_DOWN_GAP
         flipped = self._upside_down(arm)
         origin = np.array(point) + (0, 0, above + (kind.height if flipped else 0.0))
@@ -533,19 +618,30 @@ class Mover:
         turned = hand_down(0.0) @ self.arms.arms[arm].solver.held_turn
         return max(0.0, -lowest(thing, turned) - OBJECTS[thing].height * self._upside_down(arm))
 
-    def _laid_down(self, arm: str, thing: str, point: Point) -> tuple[list[Goal], list[str]]:
+    def _held_level(self, arm: str) -> bool:
+        """Is it cutlery that was picked up lying, and so hangs level under the hand?"""
+        return (
+            OBJECTS[self.arms.arms[arm].solver.holds[0]].flat
+            and abs(self.arms.arms[arm].solver.held_turn[2, 2]) < 0.5
+        )
+
+    def _laid_down(self, arm: str, thing: str, rest: Rest, point: Point) -> tuple[list[Goal], list[str]]:
         """Ways to lay something with its middle here: stand it on one edge first, then tip it over that edge.
+
+        Something that hangs level already is simply set down.
 
         Also names what rules out the other ways, because it would be lying on top of it or against it.
         """
-        kind, rest, goals, in_the_way = OBJECTS[thing], OBJECTS[thing].lies, [], set()
-        gap = SET_DOWN_GAP + self._hangs_lower(arm, thing)
+        kind, goals, in_the_way = OBJECTS[thing], [], set()
+        level = self._held_level(arm)
+        gap = SET_DOWN_GAP + (0.0 if level else self._hangs_lower(arm, thing))
         thick, middle = solid_size(thing)[1], np.array(point)
         top = np.array(
             [0.0, 0.0, -1.0 if self._upside_down(arm) else 1.0]
         )  # the side that is up while it stands
-        for turn in rest.headings:
-            flat = rest.rotation(turn)
+        # Held level, it can't be turned over any more. So if either side will do, it is whichever is up now.
+        sides = (rest, rest.other_edge) if level and rest.either_edge else (rest,)
+        for flat in [side.rotation(turn) for side in sides for turn in side.headings]:
             falls = flat @ top  # the way its top goes
             axis = np.cross((0, 0, 1), falls)
             foot = middle - falls * kind.height / 2
@@ -554,11 +650,29 @@ class Mover:
             if bumps:
                 in_the_way.update(bumps)
                 continue
+            if level:
+                if (flat @ self.arms.arms[arm].solver.held_turn.T)[
+                    2, 2
+                ] < 0:  # the hand would still point down
+                    goals.append(self._hand_for(arm, lying + (0, 0, gap), flat, 0.0))
+                continue
+            foot -= falls * kind.slides_on
+            if kind.kept_in and (lean := self._leans_aside(arm, axis, flat)):
+                # It leaned in its cup, and so it leans in the hand. Tipped over straight ahead, it would end up askew.
+                c, s = np.cos(lean), np.sin(lean)
+                back = np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])
+                falls, axis, flat = back @ falls, back @ axis, back @ flat
             standing = foot - falls * thick / 2 + (0, 0, gap + (kind.height if top[2] < 0 else 0.0))
             goal = self._hand_for(arm, standing, self._quarter_back(axis) @ flat, 0.0)
             edge = tuple(map(float, foot + (0, 0, gap)))
             goals.append(replace(goal, tip=Tip(edge, tuple(map(float, axis)))))
         return goals, sorted(in_the_way)
+
+    def _leans_aside(self, arm: str, axis: np.ndarray, flat: np.ndarray) -> float:
+        """How far what hangs from the hand leans along the edge it is about to be tipped over, in radians."""
+        hand = hand_down(self._hand_for(arm, np.zeros(3), self._quarter_back(axis) @ flat, 0.0).closing[0])
+        up = hand @ self.arms.arms[arm].solver.held_turn[:, 2]
+        return float(np.arctan2(up @ axis, up[2]))
 
     @staticmethod
     def _quarter_back(axis: np.ndarray) -> np.ndarray:
@@ -640,8 +754,6 @@ class Mover:
         if refused := self._refusal(holder or arm, thing, spot) or self._make_room(arm, on_tick):
             return refused
         if holder != arm or not self._hangs(arm):
-            if self._lying(thing) and (problem := self._no_way_from_any_patch(arm, thing, spot)):
-                return problem
             if problem := self._stand_up(arms, thing, spot, on_tick):
                 return problem
             if holder is not None or not self._upright(thing):
@@ -712,26 +824,6 @@ class Mover:
         if stuck:
             return Result(False, stuck)
         return Result(False, self._no_patch(thing, blockers))
-
-    def _no_way_from_any_patch(self, arm: str, thing: str, spot: str) -> Result | None:
-        """Known before a flat book is touched: could it get to the row at all? None if there is a way.
-
-        Otherwise it would be stood up first, and then be left like that at the front of the table.
-        """
-        solver, planner = self.arms.arms[arm].solver, self.arms.arms[arm].planner
-        stuck, (free, blockers) = None, self._clearings(thing)
-        for place in free:
-            solver.see(self.eyes.data, target=thing)
-            book = self._on_edge(thing, place)
-            swing = next(swings(planner, book), None)
-            if swing is None:
-                continue
-            for flipped in (False, True):  # it may end up on either of its long edges
-                no_way = self._no_way_into_row(arm, thing, spot, book, swing, flipped)
-                if no_way is None:
-                    return None
-                stuck = stuck or no_way
-        return Result(False, stuck or self._no_patch(thing, blockers))
 
     @staticmethod
     def _no_patch(thing: str, blockers: list[str]) -> str:
@@ -826,6 +918,14 @@ class Mover:
 
     def _take_upright(self, arm: str, thing: str, spot: str, on_tick: OnTick) -> Result | None:
         """Take a book that already stands upright somewhere by its top end. None if it hangs from the hand now."""
+        try:
+            goal = self._way_to_take(arm, thing, spot)
+        except NoPath as no_way:
+            return Result(False, str(no_way))
+        return self._take_hanging(arm, thing, goal, on_tick)
+
+    def _way_to_take(self, arm: str, thing: str, spot: str) -> Goal:
+        """How to take hold of a book that stands upright, so that it can then go into the row."""
         solver, planner = self.arms.arms[arm].solver, self.arms.arms[arm].planner
         (length, thick, _), height, problem = solid_size(thing), OBJECTS[thing].height, None
         rotation, origin = self.eyes.rotation(thing), self.eyes.object_pose(thing)[0]
@@ -842,10 +942,10 @@ class Mover:
                         goal_in_row = self._room_in_row(arm, thing, spot, way[-1].joints)
                         self._carry_to(planner, way[-1].joints, spot, goal_in_row)
                 except NoPath as no_way:
-                    problem = problem or Result(False, str(no_way))
+                    problem = problem or no_way
                     continue
-                return self._take_hanging(arm, thing, goal, on_tick)
-        return problem
+                return goal
+        raise problem
 
     def _now_holding(self, arm: str, thing: str) -> None:
         self.holding[arm] = thing
@@ -961,23 +1061,34 @@ class Mover:
         arm = next((a for a, held in self.holding.items() if held == thing), L.ROW_ARM)
         if problem := self._make_room(arm, on_tick):
             return problem
+        try:
+            swing, grip = self._way_out_of_row(arm, thing)
+        except NoPath as no_way:
+            return Result(False, str(no_way))
+        taken = self._take_hanging(arm, thing, grip, on_tick) if grip else None
+        return taken or self._lay_on_edge(arm, thing, swing, on_tick)
+
+    def _way_out_of_row(self, arm: str, thing: str) -> tuple[Swing, Goal | None]:
+        """The swing that lays an upright book on its edge, and how to take hold of it for that, unless it is in the hand."""
         solver, planner = self.arms.arms[arm].solver, self.arms.arms[arm].planner
         held, problem, (free, blockers) = self.holding[arm] == thing, None, self._clearings(thing)
+        if not held:  # known at once, while going through all the patches takes 20 seconds
+            (inn, high), half = HOLDS[0], solid_size(thing)[0] / 2
+            hold = self.eyes.rotation(thing) @ (inn - half, 0.0, high * OBJECTS[thing].height)
+            if solver.too_far(self.eyes.object_pose(thing)[0] + hold):
+                raise NoPath(f"the {arm} arm can't reach the {thing}")
         for place in free:
             book, rotation = self._on_edge(thing, place), rest_at(thing, place.name).rotation()
             solver.see(self.eyes.data, target=thing)
             for swing in swings(planner, book, *(self._how_it_hangs(arm, thing) if held else ())):
                 try:
-                    grip = None if held else self._from_above(arm, thing, swing, rotation)
+                    return swing, None if held else self._from_above(arm, thing, swing, rotation)
                 except NoPath as no_way:
-                    problem = problem or Result(False, str(no_way))
-                    continue
-                taken = None if held else self._take_hanging(arm, thing, grip, on_tick)
-                return taken or self._lay_on_edge(arm, thing, swing, on_tick)
-        if problem:
-            return problem
+                    problem = problem or no_way
         why = f" because of the {' and the '.join(blockers)}" if blockers else ""
-        return Result(False, f"there is no clear patch in front of the user to lay the {thing} down in{why}")
+        raise problem or NoPath(
+            f"there is no clear patch in front of the user to lay the {thing} down in{why}", blockers
+        )
 
     def _how_it_hangs(self, arm: str, thing: str) -> tuple[tuple[tuple[float, float]], int]:
         """Where the hand holds the book, as `swings` wants to know it."""
@@ -1059,77 +1170,196 @@ class Mover:
         along = self.eyes.rotation(thing)[:, 0]
         turn = (np.arctan2(along[1], along[0]) + np.pi / 2) % np.pi - np.pi / 2
         x, y, _ = self.eyes.middle(thing)
-        return Lying(float(x), float(y), float(turn), length, width, thick)
+        on = max(0.0, self.eyes.bottom(thing)) if thing in NAPKINS else 0.0
+        return Lying(float(x), float(y), float(turn), length, width, thick, on)
 
     def _stand_up(self, arms: list[str], thing: str, spot: str, on_tick: OnTick) -> Result | None:
-        """If the object lies flat, stand it on edge with whichever of these arms can. None if there is no more to do."""
+        """If a book lies flat, stand it up with both hands. None if there is no more to do.
+
+        It ends up upright, as in the row. For anywhere else it is then laid on its long edge, where one hand can take it.
+        """
         if thing not in self.eyes.object_names or arms[0] not in L.ARMS or not self._lying(thing):
             return None
-        if self.holding[arms[0]] == thing:
+        if OBJECTS[thing].flat or thing in self.holding.values():  # cutlery and napkins can't stand
             return None
         if refused := self._refusal(arms[0], thing, spot) or self._no_room_to_lie(thing, spot):
             return refused
-        book, problem = self._lie_of(thing), None
-        if abs(np.degrees(book.turn)) > SQUARE:
-            turned = f"turned {abs(np.degrees(book.turn)):.0f} degrees"
-            return Result(False, f"the {thing} is lying flat and {turned}, too far to push it to the edge")
-        if book.thick < THINNEST:
+        if solid_size(thing)[1] < THINNEST:
             return Result(False, f"the {thing} is lying flat, and is too thin to stand up by itself")
-        if in_the_way := self._in_front_of(thing, book):
-            names = " and the ".join(in_the_way)
-            return Result(False, f"the {thing} can't be slid to the edge of the table because of the {names}")
-        for arm in arms:
-            result = self._stand_up_with(arm, thing, on_tick)
-            if result is None or self.arms.stopped or not self._lying(thing):
-                return result
-            problem = problem or result  # it is still flat, so the other arm may as well try
-        return problem
+        for arm, held in self.holding.items():
+            if held:
+                return Result(
+                    False, f"the {arm} hand is still holding the {held}, and standing a book up takes both"
+                )
+        for arm in L.ARMS:  # or the arms would count as obstacles for each other
+            if not (rested := self.arms.go_home(arm, on_tick)).ok:
+                return rested
+        lying, nudged = f"the {thing} is lying flat, and ", []
+        while True:
+            try:
+                nudge = self._nudge_before_standing(thing, spot)
+            except NoPath as no_way:
+                return Result(False, lying + str(no_way))
+            if nudge is None:
+                break
+            if len(nudged) == MOST_NUDGES:
+                return Result(False, lying + "couldn't be pushed to where both arms can stand it up")
+            again = sum(old.towards == nudge.towards for old in nudged)  # it may have jammed the first time
+            if problem := self._push(thing, nudge, again, on_tick):
+                return problem if self.arms.stopped else replace(problem, reason=lying + problem.reason)
+            nudged.append(nudge)
+        if problem := self.tilter.stand_up(thing, on_tick):
+            return problem
+        if not self._wait_until_still(thing, on_tick) or not self._upright(thing):
+            return Result(False, f"the {thing} was lying flat and fell over again while being stood up")
+        return None if L.PLACES[spot].row else self._out_of_row(thing, on_tick)
 
-    def _in_front_of(self, thing: str, book: Lying) -> list[str]:
-        """What a book would bump into on its way to the front edge."""
-        solver = self.arms.arms[L.ARMS[0]].solver
+    def _nudge_before_standing(self, thing: str, spot: str) -> Shove | None:
+        """The push a flat book needs before both hands can stand it up. None if it can be done right where it lies.
+
+        Both arms reach only the middle part of the table, and there has to be room for a hand on either side and for the
+        book in front. So the nearest place is looked for where all of it works, up to where the book goes next. Only the
+        first push is returned: afterwards it is looked for again. Raises NoPath if there is no such place.
+        """
+        taker = L.PLACES[spot].arms[0] if L.PLACES[spot].row else L.ROW_ARM
+        origin, rotation = self.eyes.object_pose(thing)[0], self.eyes.rotation(thing)
+        problems, tried = [], 0
+        for moved, in_the_way in self._places_to_stand_up(thing, taker):
+            if in_the_way:
+                names = sorted(in_the_way)
+                why = f"there is no room to stand it up because of the {' and the '.join(names)}"
+                problems.append(NoPath(why, names))
+                continue
+            if tried == PLACES_TRIED:
+                break
+            tried += 1
+            try:
+                first = self._first_push(thing, moved)
+                with self.eyes.imagine(thing, origin + moved, rotation):
+                    self.tilter.plan(thing)
+                    where, upright = self.tilter.standing(thing)
+                    for off in (0.0, ENDS_UP_OFF, -ENDS_UP_OFF):  # or it would stand there with no way on
+                        with self.eyes.imagine(thing, where + (off, off, 0.0), upright):
+                            if L.PLACES[spot].row:
+                                self._way_to_take(taker, thing, spot)
+                            else:
+                                self._way_out_of_row(taker, thing)
+            except NoPath as no_way:
+                problems.append(no_way)
+                continue
+            return first
+        if not problems:
+            raise NoPath(f"the {taker} arm can't reach any place where it could be stood up")
+        # What can be moved out of the way is more use to know than what an arm can't reach, and the less, the better.
+        raise min(
+            problems, key=lambda no_way: len(no_way.blockers) + 2 * (LAPTOP in no_way.blockers) or np.inf
+        )
+
+    def _places_to_stand_up(self, thing: str, taker: str) -> list[tuple[np.ndarray, set[str]]]:
+        """How far a flat book could be moved first, the shortest way first, and what is seen to be in the way there."""
+        book, front = self._lie_of(thing), self.tilter.room_in_front(thing)
+        most = book.x + front  # any closer to the user and it would stand over the edge
+        xs = [book.x] * (front >= 0) + [x for x in most - LEAST_NUDGE - np.arange(0, 0.4, APART) if x > BACK]
+        ys = [book.y] * (abs(book.y) < ASIDE_MOST) + list(np.arange(-0.25, 0.26, APART))
+        self.arms.arms[L.ARMS[0]].solver.see(self.eyes.data)
+        places, solver = [], self.arms.arms[taker].solver
+        origin, standing = self.tilter.standing(
+            thing
+        )  # and this is where it would then be taken by its top end
+        top = origin + standing @ (HOLDS[0][0] - book.length / 2, 0.0, HOLDS[0][1] * OBJECTS[thing].height)
+        for x, y in product(xs, ys):
+            moved = np.array([x - book.x, y - book.y, 0.0])
+            if not any(0 < abs(by) < LEAST_NUDGE for by in moved) and not solver.too_far(top + moved):
+                ways = np.abs(moved)
+                places.append((ways.sum() + PUSH_COSTS * np.count_nonzero(ways), len(places), moved))
+        return [(moved, self.tilter.in_the_way(thing, moved)) for *_, moved in sorted(places)]
+
+    def _first_push(self, thing: str, moved: np.ndarray) -> Shove | None:
+        """The first of the one or two pushes that move a book this far. Raises NoPath if they can't both be done."""
+        book, problem = self._lie_of(thing), None
+        origin, rotation = self.eyes.object_pose(thing)[0], self.eyes.rotation(thing)
+        half = (book.half_depth, book.half_width)
+        steps = [axis for axis in (1, 0) if moved[axis]]
+        if not steps:
+            return None
+        for order in (steps, steps[::-1])[: len(steps)]:
+            shoves, done = [], np.zeros(3)
+            try:
+                for axis in order:
+                    way = float(np.sign(moved[axis]))
+                    until = way * ((book.x, book.y)[axis] + moved[axis]) - half[axis]
+                    shoves.append(Shove((way, 0.0) if axis == 0 else (0.0, way), until))
+                    with self.eyes.imagine(thing, origin + done, rotation):
+                        self._can_push(thing, shoves[-1])
+                    done[axis] = moved[axis]
+                return shoves[0]
+            except NoPath as no_way:
+                problem = problem or no_way
+        raise problem
+
+    def _can_push(self, thing: str, shove: Shove) -> str:
+        """The arm that can give a flat book this push. Raises NoPath if neither can, or if something is in the way."""
+        if in_the_way := self._in_front_of(thing, shove):
+            names = " and the ".join(in_the_way)
+            raise NoPath(f"it can't be pushed to where both arms reach it because of the {names}", in_the_way)
+        book, problem = self._lie_of(thing), None
+        for arm in sorted(L.ARMS, key=lambda arm: abs(L.ARM_BASE[arm][1] - book.y)):
+            planner = self.arms.arms[arm].planner
+            planner.solver.see(self.eyes.data, target=thing)
+            try:
+                push(planner, self.arms.data.qpos[self.arms.arms[arm].qpos].copy(), book, shove)
+                return arm
+            except NoPath as no_way:
+                problem = problem or no_way
+        raise problem
+
+    def _in_front_of(self, thing: str, shove: Shove) -> list[str]:
+        """What a flat book would bump into on the way of this push."""
+        solver, book = self.arms.arms[L.ARMS[0]].solver, self._lie_of(thing)
         solver.see(self.eyes.data)
         origin, rotation = self.eyes.object_pose(thing)[0], self.eyes.rotation(thing)
         bumps = set()
-        for far in np.arange(0.0, max(book.to_go, 0.0) + 0.02, 0.02):
-            bumps.update(solver.bumps_if_at(thing, origin + (far, 0, 0.001), rotation))
+        for far in np.arange(0.0, max(shove.far(book), 0.0) + 0.02, 0.02):
+            x, y = far * np.array(shove.towards)
+            bumps.update(solver.bumps_if_at(thing, origin + (x, y, 0.001), rotation))
         return sorted(bumps)
 
-    def _stand_up_with(self, arm: str, thing: str, on_tick: OnTick) -> Result | None:
-        """Returns what went wrong, or None if the book is standing now."""
-        no_room = self._make_room(arm, on_tick) or self._opened(arm, on_tick)
-        if no_room:
-            return no_room
-        lying = f"the {thing} is lying flat, and "
+    def _push(self, thing: str, shove: Shove, again: int, on_tick: OnTick) -> Result | None:
+        """Push a flat book along the table. None if the hand did what it could: look where the book is now."""
+        try:
+            arm = self._can_push(thing, shove)
+        except NoPath as no_way:
+            return Result(False, str(no_way))
+        if problem := self._make_room(arm, on_tick) or self._opened(arm, on_tick):
+            return problem
+        rise, lean = RISE[min(again, 1)], (*shove.towards, PUSH[min(again, 1)])
 
-        def go(goal: str, plan) -> Result:
-            return self.arms.follow(arm, goal, plan, on_tick, target=thing)
+        def lean_once_touching() -> None:
+            if thing in self.arms.bumps(arm):
+                self.arms.lean_on(arm, thing, lean)
+            if on_tick:
+                on_tick()
 
-        for rise, lean in zip(RISE, PUSH, strict=True):
-            if self._lie_of(thing).sticks_out >= AT_LEAST:
-                break
+        pushed = self.arms.follow(
+            arm,
+            f"the {thing} to push it",
+            lambda planner, q: push(planner, q, self._lie_of(thing), shove, rise),
+            lean_once_touching,
+            target=thing,
+        )
+        self.arms.lean_on(arm, None)
+        if self.arms.stopped:
+            return pushed
+        self.arms.follow(arm, "above the table", lambda planner, q: planner.back_up(q), on_tick, target=thing)
+        rested = self.arms.go_home(arm, on_tick)
+        self.eyes.look(thing)
+        return None if rested.ok else rested
 
-            def lean_once_touching(lean=lean) -> None:
-                if thing in self.arms.bumps(arm):
-                    self.arms.lean_on(arm, thing, lean)
-                if on_tick:
-                    on_tick()
+    def _pinch_and_swing(self, arm: str, thing: str, lying: str, on_tick: OnTick) -> Result | None:
+        """Pinch what sticks out over the edge of the table, and swing it up. None if it stands now, still in the hand.
 
-            pushed = self.arms.follow(
-                arm,
-                f"the edge with the {thing}",
-                lambda planner, q, rise=rise: push(planner, q, self._lie_of(thing), rise),
-                lean_once_touching,
-                target=thing,
-            )
-            self.arms.lean_on(arm, None)
-            if self.arms.stopped:
-                return pushed
-            go("above the table", lambda planner, q: planner.back_up(q))
-        if self._lie_of(thing).sticks_out < AT_LEAST:
-            why = "couldn't be pushed far enough over the edge" if pushed.ok else pushed.reason
-            return Result(False, lying + why)
-
+        `lying` is how the reason begins if it doesn't work.
+        """
         swing = []
 
         def way_in(planner, q):
@@ -1138,7 +1368,7 @@ class Mover:
             swing.append([leg[::-1] for leg in legs[:-3:-1]])
             return legs
 
-        there = go(f"the side of the {thing}", way_in)
+        there = self.arms.follow(arm, f"the side of the {thing}", way_in, on_tick, target=thing)
         if not there.ok:
             return Result(False, lying + there.reason)
         shut = self.arms.grip(arm, shut=True, on_tick=on_tick)
@@ -1148,74 +1378,101 @@ class Mover:
             self._opened(arm, on_tick)
             return Result(False, lying + f"slipped out of the {arm} hand")
         self._halfway = Halfway(arm, thing, *swing)
-        swung = go(f"standing the {thing} up", lambda planner, q: [swing[0]])
+        swung = self.arms.follow(
+            arm, f"standing the {thing} up", lambda planner, q: [swing[0]], on_tick, target=thing
+        )
         if self.arms.stopped:
             return Result(False, f"{swung.reason}; the {arm} hand is still holding the {thing}", swung.error)
-        # A book that is drawn closer on the way up lags behind in the fingers. Left like that, it would fall over.
-        # And one that has twisted may hang so close to the edge of the table that it would fall off.
-        too_far = max(0.0, float(self.eyes.middle(thing)[0]) - (EDGE - STANDS_IN))
-        by = self._to_straighten(arm, thing) - (too_far, 0.0, 0.0)
-        if thing in self.arms.pinching(arm) and np.linalg.norm(by) > LEANS_OVER:
-            straightened = go(f"over the {thing}", lambda planner, q: planner.shift(q, by))
-            if self.arms.stopped:
-                return Result(
-                    False, f"{straightened.reason}; the {arm} hand is still holding the {thing}", swung.error
-                )
-        # Its front corner may hang too high, close to the edge. If the fingers opened now, it would drop and tip off the table.
-        if self._would_fall_off(thing) and thing in self.arms.pinching(arm):
+        return None
 
-            def level(planner, q):
-                return planner.level(q, *self._to_level(thing))
+    # --- one napkin off the stack -----------------------------------------------------------------
 
-            levelled = go(f"levelling the {thing}", level)
+    def _from_stack(self, arms: list[str], thing: str, spot: str, on_tick: OnTick) -> Result | None:
+        """The whole move for a napkin that isn't in a hand yet. None for everything else."""
+        if thing not in NAPKINS or thing not in self.eyes.object_names or spot not in L.PLACES:
+            return None
+        self._notice_losses()
+        if thing in self.holding.values() or arms[0] not in L.ARMS:
+            return None
+        if refused := self._refusal(arms[0], thing, spot):
+            return refused
+        if not on_stack(self.eyes, thing):
+            return Result(False, f"the {thing} lies flat on the table, and is too thin to get hold of again")
+        if top := on_top_of(self.eyes, thing):
+            return Result(False, f"the {top} lies on top of the {thing}, so that one has to be taken first")
+        before, problem = self.arms.reached_for, None
+        for arm in arms:
+            result = self._refusal(arm, thing, spot) or self._take_napkin(arm, thing, spot, on_tick)
+            if result is None:
+                return self._place(arm, thing, spot, on_tick)
+            if self.arms.stopped or self.arms.reached_for != before:
+                return result
+            problem = problem or result
+        alone = ", and a napkin can't be passed from hand to hand" if "can't reach" in problem.reason else ""
+        return Result(False, problem.reason + alone)
+
+    def _take_napkin(self, arm: str, thing: str, spot: str, on_tick: OnTick) -> Result | None:
+        """Slide the top napkin over the edge of the table, and take it there. None if it hangs from the hand now."""
+        if problem := self._make_room(arm, on_tick) or self._opened(arm, on_tick):
+            return problem
+        if no_way := self._no_way_off_stack(arm, thing, spot):
+            return Result(False, no_way)
+
+        def go(goal: str, plan) -> Result:
+            return self.arms.follow(arm, goal, plan, on_tick, target=thing)
+
+        done = Result(True, "")
+        for _ in range(SLIDES):
+            if self._lie_of(thing).sticks_out >= ENOUGH:
+                break
+            path = []
+
+            def above_it(planner, q, path=path):
+                legs, over_the_edge = slide(planner, q, self._lie_of(thing))
+                path.append(over_the_edge)
+                return legs
+
+            done = go("the napkins", above_it)
+            if done.ok:
+                self.arms.press(arm, PRESS)
+                done = go("the edge with it", lambda planner, q, path=path: path)
+                self.arms.press(arm, 0.0)
             if self.arms.stopped:
-                return Result(
-                    False, f"{levelled.reason}; the {arm} hand is still holding the {thing}", swung.error
-                )
-            if self._would_fall_off(thing):
-                why = f"the {arm} arm can't stand it up safely so close to the edge"
-                return self._undo_halfway(on_tick) or Result(False, lying + why)
+                return done
+            go("above the napkins", lambda planner, q: planner.back_up(q))
+            self.eyes.look(thing)
+        if self._lie_of(thing).sticks_out < ENOUGH:
+            why = "it couldn't be slid far enough over the edge" if done.ok else done.reason
+            return Result(False, f"the {thing} is still on the stack: {why}")
+        if problem := self._pinch_and_swing(arm, thing, f"the {thing} is still on the stack: it ", on_tick):
+            return problem
         self._halfway = None
-        self._opened(arm, on_tick)
-        go("above it", lambda planner, q: planner.back_up(q))
-        if not self._wait_until_still(thing, on_tick) or not self._standing(thing):
-            return Result(False, f"the {thing} was lying flat and fell over again while being stood up")
-        # The arm is twisted sideways now, and finds its way to the book again more easily from its resting pose.
-        rested = self.arms.go_home(arm, on_tick)
-        return None if rested.ok else rested
+        if thing not in self.arms.pinching(arm):
+            return self._opened(arm, on_tick) or Result(False, f"the {thing} slipped out of the {arm} hand")
+        self._now_holding(arm, thing)
+        return None
 
-    def _to_straighten(self, arm: str, thing: str) -> np.ndarray:
-        """How the hand has to move to bring the top of a leaning book right above its bottom edge."""
-        up = self.eyes.rotation(thing)[:, 2]
-        up, hand = up if up[2] > 0 else -up, self.arms.hand(arm)
-        along = hand[2] / up[2]  # from the bottom edge up to the fingers
-        return np.array([-up[0] * along, -up[1] * along, along - hand[2]])
-
-    def _would_fall_off(self, thing: str) -> bool:
-        """Would a book that is being stood up fall off the table if the hand let go of it now?
-
-        Leaning sideways doesn't matter for that. But when its front hangs high, that drops, and the jolt carries it outwards.
-        """
-        front = self.eyes.rotation(thing)[:, 0]
-        high = max(0.0, float(np.arcsin(front[2] * np.sign(front[0]))))
-        return self.eyes.middle(thing)[0] + high * JOLT > EDGE - BALANCES_IN
-
-    def _to_level(self, thing: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """What it takes to bring the front of a book down: the corner it rests on, how to turn it about that, and how to
-        move it back from the edge of the table afterwards."""
-        rotation, middle = self.eyes.rotation(thing), self.eyes.middle(thing)
-        half = np.array(solid_size(thing)) / 2
-        corner = min(
-            (middle + rotation @ (half * signs) for signs in product((-1, 1), repeat=3)), key=lambda at: at[2]
-        )
-        front = rotation[:, 0] * np.sign(rotation[0, 0])
-        axis = np.cross(front, (front[0], front[1], 0.0))
-        turn, quat = np.zeros(9), np.zeros(4)
-        mujoco.mju_axisAngle2Quat(quat, axis / max(np.linalg.norm(axis), 1e-9), abs(np.arcsin(front[2])))
-        mujoco.mju_quat2Mat(turn, quat)
-        turn = turn.reshape(3, 3)
-        ends_at = corner + turn @ (middle - corner)
-        return corner, turn, np.array([min(0.0, EDGE - STANDS_IN - ends_at[0]), 0.0, 0.0])
+    def _no_way_off_stack(self, arm: str, thing: str, spot: str) -> str | None:
+        """Known before the napkin is touched: could this arm take it, and get it to the spot? None if it could."""
+        solver, planner, napkin = self.arms.arms[arm].solver, self.arms.arms[arm].planner, self._lie_of(thing)
+        joints, there = self.arms.data.qpos[self.arms.arms[arm].qpos].copy(), slid(napkin)
+        solver.see(self.eyes.data, target=thing)
+        try:
+            if napkin.sticks_out < ENOUGH:
+                slide(planner, joints, napkin)
+                solver.see(self.eyes.data, target=thing)
+            _, swing = pinch(planner, joints, there)
+            hand, turned = solver.at(swing[0])
+            rotation = self.eyes.rotation(thing)
+            origin = self.eyes.object_pose(thing)[0] + (there.x - napkin.x, 0, 0)
+            solver.see(self.eyes.data, target=thing)
+            with solver.imagine_carrying(
+                thing, rotation.T @ (hand - origin), rotation.T @ turned, napkin.thick
+            ):
+                self._goal = self._find_room(arm, thing, spot, swing[-1])
+        except NoPath as no_way:
+            return str(no_way)
+        return None
 
     def _opened(self, arm: str, on_tick: OnTick) -> Result | None:
         opened = self.arms.grip(arm, shut=False, on_tick=on_tick)
@@ -1225,8 +1482,8 @@ class Mover:
 
     def _pick(self, arm: str, thing: str, on_tick: OnTick) -> Result | None:
         """Returns None if the object is now in the hand, or a Result saying why it isn't."""
-        if self.holding[arm] == thing:
-            return None
+        if self.holding[arm] == thing:  # it may have been stopped while it was being pulled out
+            return self._pull_out(arm, thing, on_tick) if self.in_cup(thing) else None
         opened = self.arms.grip(arm, shut=False, on_tick=on_tick)
         if not opened.ok:
             return opened
@@ -1269,9 +1526,42 @@ class Mover:
             self._now_holding(arm, thing)
         if not closed.ok:
             return closed
+        if other := self._caught_too(arm, thing):  # let go while they are still in the cup
+            opened = self.arms.grip(arm, shut=False, on_tick=on_tick)
+            self._forget(arm)
+            if not opened.ok:
+                return opened
+            return Result(False, f"the {other} stands so close to the {thing} that the hand caught both")
         if not caught:
             return Result(False, f"the {arm} hand closed but didn't catch the {thing}")
+        if self.in_cup(thing):
+            return self._pull_out(arm, thing, on_tick)
         return self._let_it_droop(arm, thing, on_tick) if grip.droop else None
+
+    def _caught_too(self, arm: str, thing: str) -> str | None:
+        """Another piece of cutlery that got stuck between the fingers. They are then further apart than they should be."""
+        if not self.in_cup(thing):
+            return None
+        gap = self.arms.data.qpos[self.arms.arms[arm].solver.fingers].sum()
+        others = [name for name in sorted(self.arms.fingering(arm)) if name != thing and self.in_cup(name)]
+        return others[0] if others and gap > self._grip.width + TOO_FAR_APART else None
+
+    def _pull_out(self, arm: str, thing: str, on_tick: OnTick) -> Result | None:
+        """Pull a fork, spoon or knife straight up out of its cup. None if it is clear of that, and still in the hand."""
+        cup = OBJECTS[thing].kept_in
+        higher = self.eyes.object_pose(cup)[0][2] + OBJECTS[thing].height + PAST_THE_CUP
+        far = float(higher - self.eyes.object_pose(thing)[0][2])
+        out = self.arms.follow(
+            arm, f"above the {cup}", lambda planner, q: planner.pull_out(q, far), on_tick, target=thing
+        )
+        # It leaned in the cup and may hang straight now. So what counts is that the fingers are still around it.
+        if thing not in self.arms.pinching(arm):
+            self._forget(arm)
+            return Result(False, f"the {thing} slipped out of the {arm} hand")
+        self._now_holding(arm, thing)
+        if out.ok:
+            return None
+        return Result(False, f"{out.reason}; the {arm} hand is still holding the {thing}", out.error)
 
     def _let_it_droop(self, arm: str, thing: str, on_tick: OnTick) -> Result | None:
         """Lift something held by its rim just off the table, and see how it hangs. None if it is still in the hand."""
@@ -1303,7 +1593,12 @@ class Mover:
         return float(np.linalg.norm(offset - solver.held_offset))
 
     def _held_otherwise(self, arm: str) -> bool:
-        """Does it sit in the hand differently from how the goal was planned? Gripped off its middle, a thing tilts."""
+        """Does it sit in the hand differently from how the goal was planned? Gripped off its middle, a thing tilts.
+
+        For cutlery and napkins, always yes: laid down that thin, even a fifth of a degree makes a corner touch the table.
+        """
+        if OBJECTS[self.holding[arm]].flat:
+            return True
         solver, (offset, turn) = self.arms.arms[arm].solver, self._planned_hold
         turned = np.arccos(np.clip((np.trace(turn.T @ solver.held_turn) - 1) / 2, -1, 1))
         return bool(np.linalg.norm(offset - solver.held_offset) > CREPT or turned > TILTED)
@@ -1358,10 +1653,13 @@ class Mover:
         return self._put_back(arm, thing, on_tick) or replace(result, reason=result.reason.removesuffix(held))
 
     def _carry_over(self, arm: str, thing: str, spot: str, on_tick: OnTick) -> Result:
+        def now() -> np.ndarray:
+            return self.arms.data.qpos[self.arms.arms[arm].qpos].copy()
+
         if not self._goal.hangs and self._held_otherwise(arm):
             self.arms.arms[arm].solver.see(self.eyes.data)
             try:
-                self._goal = self._find_room(arm, thing, spot)
+                self._goal = self._find_room(arm, thing, spot, now())
             except NoPath as no_way:
                 return Result(False, f"{no_way}; the {arm} hand is still holding the {thing}")
 
@@ -1381,12 +1679,12 @@ class Mover:
             arm, spot, lambda planner, q: way(planner, q)[:-last], on_tick, watch=dropped
         )
         if carried.ok:
-            if self._crept(arm, thing) > CREPT:
+            if OBJECTS[thing].flat or self._crept(arm, thing) > CREPT:
                 self._now_holding(arm, thing)
                 self.arms.arms[arm].solver.see(self.eyes.data)
                 if not goal.hangs:
                     try:
-                        goal = self._goal = self._find_room(arm, thing, spot)
+                        goal = self._goal = self._find_room(arm, thing, spot, now())
                     except NoPath as no_way:
                         return Result(False, f"{no_way}; the {arm} hand is still holding the {thing}")
             tipping.clear()
@@ -1402,7 +1700,9 @@ class Mover:
             return Result(
                 False, f"{carried.reason}; the {arm} hand is still holding the {thing}", carried.error
             )
-        opened = self.arms.grip(arm, shut=False, on_tick=on_tick)
+        light = bool(goal.tip and OBJECTS[thing].flat)
+        apart = float(self.arms.data.qpos[self.arms.arms[arm].solver.fingers].max()) + self._crack(thing)
+        opened = self.arms.grip(arm, shut=False, on_tick=on_tick, **({"apart": apart} if light else {}))
         self._forget(arm)
         if not opened.ok:
             return opened
@@ -1413,11 +1713,21 @@ class Mover:
             on_tick,
             target=thing,
         )
+        if light and (problem := self._opened(arm, on_tick)):
+            return problem
         if not clear.ok:
             return Result(False, f"the {thing} was let go at {spot}, but {clear.reason}")
         if not self._wait_until_still(thing, on_tick):
             return Result(False, f"the {thing} was let go at {spot}, but it is still moving")
         return self._check(thing, spot)
+
+    def _crack(self, thing: str) -> float:
+        """How much further each finger opens to let go of something light."""
+        if thing in NAPKINS:
+            return A_CRACK
+        steep, thick = np.arcsin(min(abs(self.eyes.rotation(thing)[2, 2]), 1.0)), solid_size(thing)[1]
+        needs = PADS * np.tan(steep) + thick / np.cos(steep) - thick
+        return float(np.clip(needs / 2 + 0.001, A_CRACK, 2 * A_CRACK))
 
     def _wait_until_still(self, thing: str, on_tick: OnTick) -> bool:
         """Wait for it to stop moving, and then have a new look at it."""
@@ -1445,6 +1755,8 @@ class Mover:
             return "lying flat"
         if self._upright(thing):
             return "standing upright"
+        if OBJECTS[thing].flat:
+            return None
         if not self._standing(thing):
             return "fallen over"
         return "standing on its edge" if OBJECTS[thing].lies else None
@@ -1459,7 +1771,7 @@ class Mover:
             self.eyes.middle(thing),
             rest_at(thing, spot),
         )
-        lying = rest is not None and rest is OBJECTS[thing].lies
+        lying = lies_there(thing, spot)
         error = L.off_by(spot, middle, OBJECTS[thing].radius, **self._how(thing, spot))
         if L.PLACES[spot].is_container:
             if L.is_inside(spot, position):

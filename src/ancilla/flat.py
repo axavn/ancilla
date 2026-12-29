@@ -1,12 +1,10 @@
-"""Standing up a book that lies flat, so that it can then be picked up like anything else.
+"""Pushing a book that lies flat along the table, and pinching what sticks out over the edge of it.
 
-Fingers can't get under it, so the arm makes room for them:
-  1. push it from behind until its front sticks out over the edge of the table;
-  2. come in from the side, with the hand level and half of it below the table top, and pinch what sticks out;
-  3. swing it up over its far edge, which stays on the table and carries most of the weight, and let go.
+Two hands stand a flat book up (tilting.py), but only where both can reach it and where nothing is in the way. If it lies
+somewhere else, one hand comes down beside or behind it and pushes it there first, never over the edge of the table.
 
-The right arm pinches the right-hand side and the left arm the left, so the book ends up on its left or its right
-long edge. This file only plans. Mover carries it out and checks the result.
+Only a napkin, slid off its stack (napkins.py), is taken at the edge: the hand comes in from the side, level and half of it
+below the table top, pinches what sticks out, and swings it up. This file only plans. Mover carries it out.
 """
 
 from dataclasses import dataclass
@@ -16,11 +14,9 @@ import numpy as np
 
 from . import layout as L
 from .paths import Legs, NoPath, Planner
-from .reach import JOINT_MARGIN, Reach, Tip, hand_down
+from .reach import JOINT_MARGIN, Reach, Tip, hand_down, turn_about
 
 EDGE = L.TABLE_SIZE[0] / 2  # x of the table's front edge
-STICKS_OUT = 0.075  # push until this much is past the edge
-AT_LEAST = 0.055  # less than this and the hand would hit the table
 PINCH_X = (0.046, 0.056, 0.064)  # this far beyond the edge: the hand is about 9 cm deep, wrist included
 PINCH_IN = 0.03  # how far the fingertips reach in over the side
 SQUARE = 25.0  # a book turned further than this from straight can't be pushed squarely
@@ -31,10 +27,12 @@ NEARLY_STRAIGHT = 0.09  # radians: turned less than this, any push will do
 ASIDE = (0.0, 0.015, -0.015, 0.03, -0.03, 0.05, -0.05)  # places to push, from the middle of the book
 MOST_SKEW = 0.35  # radians: how crooked the hand may come down behind a crooked book
 LOW = 0.0075  # the height to push at: the fingertips are 3 mm above the table
-# If the fingers drag the book down while they push, it jams on the table. So the hand rises a little as it starts,
-# and leans slightly upwards. If it jams all the same, the second push does more of both.
+# A hand that pushes gives way by a degree or two, and then the fingers face a little downwards. They press the book onto the
+# table (60 N forwards gave 60 N down) and it jams: pushing harder only makes it stick more. So the fingertips lean forwards,
+# and then the push always points slightly up. The hand also rises a little as it starts.
+LEAN = np.radians(8)
 RISE = (0.004, 0.007)
-PUSH = ((1.0, 0.0, 0.4), (1.0, 0.0, 0.9))
+PUSH = (0.4, 0.9)
 GETS_AWAY = 0.10  # afterwards the hand has to be able to rise this far. A stretched arm got stuck right above the book
 NEARLY_SQUARE = np.radians(1.0)  # turned less than this, in line with the book is as good as straight
 STANDS_IN = (
@@ -53,6 +51,7 @@ class Lying:
     length: float  # towards the user
     width: float
     thick: float
+    on: float = 0.0  # height of what it lies on
 
     @property
     def half_depth(self) -> float:
@@ -77,35 +76,62 @@ class Lying:
         return bool(gaps) and min(gaps, key=gaps.get) * self.turn > 0
 
     @property
+    def half_width(self) -> float:
+        """The same sideways."""
+        return self.width / 2 * abs(np.cos(self.turn)) + self.length / 2 * abs(np.sin(self.turn))
+
+    @property
     def sticks_out(self) -> float:
         return self.x + self.length / 2 - EDGE
 
-    @property
-    def to_go(self) -> float:
-        """How far it still has to be pushed, once the hand has pushed it straight."""
-        return STICKS_OUT - self.sticks_out
+
+@dataclass(frozen=True)
+class Shove:
+    """One push over the table: straight ahead, and until the edge that is being pushed gets here."""
+
+    towards: tuple[float, float]  # (1, 0) is towards the user
+    until: float  # measured along `towards`, from the middle of the table
+
+    def turned(self, book: Lying) -> Lying:
+        """The same book, seen with the direction of the push as x."""
+        (x, y), sideways = self.towards, self.towards[0] == 0
+        length, width = (book.width, book.length) if sideways else (book.length, book.width)
+        return Lying(x * book.x + y * book.y, x * book.y - y * book.x, book.turn, length, width, book.thick)
+
+    def far(self, book: Lying) -> float:
+        """How far the book will go."""
+        seen = self.turned(book)
+        return self.until + seen.length / 2 - seen.x
 
 
-def push(planner: Planner, joints: np.ndarray, book: Lying, rise: float = RISE[0]) -> Legs:
-    """Come down behind the book and push it towards the user. Both fingers push, 8 cm apart, so it goes straight."""
+def push(planner: Planner, joints: np.ndarray, book: Lying, shove: Shove, rise: float = RISE[0]) -> Legs:
+    """Come down behind the book and push it along. Both fingers push, 8 cm apart, so it goes straight."""
     solver, problem = planner.solver, None
-    book_only = solver.target.copy()
+    book_only, seen, (dx, dy) = solver.target.copy(), shove.turned(book), shove.towards
+    skews = [0.0, float(np.clip(book.turn, -MOST_SKEW, MOST_SKEW)), 0.26, -0.26]
+    if abs(book.turn) >= NEARLY_STRAIGHT:
+        skews[:2] = skews[1::-1]  # as crooked as the book, so that both fingers touch it from the start
     for gap in (0.018, 0.006):
         for aside in ASIDE:
-            for skew in (0.0, float(np.clip(book.turn, -MOST_SKEW, MOST_SKEW)), 0.26, -0.26):
-                if not book.straightens(aside, skew):
+            for skew in skews:
+                if not seen.straightens(aside, skew):
                     continue
-                start = (book.x - book.half_depth - FINGER - gap, book.y + aside, 0.0)
+                x, y = seen.x - seen.half_depth - FINGER - gap, seen.y + aside
+                start = (dx * x - dy * y, dy * x + dx * y, 0.0)
                 solver.ignored &= ~book_only
                 try:
                     legs = planner.to_place(
-                        joints, start, "the table behind it", LOW, closing=(np.pi / 2 + skew,)
+                        joints,
+                        start,
+                        "the table behind it",
+                        LOW,
+                        closing=(np.arctan2(dy, dx) + np.pi / 2 + skew,),
                     )
                 except NoPath as no_way:
                     problem = problem or no_way
                     continue
                 solver.ignored |= book_only
-                path = _push_straight(planner, legs[-1][-1], skew, book, rise)
+                path = _push_straight(planner, legs[-1][-1], skew, shove, rise)
                 if path is not None:
                     return [*legs, path]
     blockers = problem.blockers if problem else []
@@ -114,19 +140,28 @@ def push(planner: Planner, joints: np.ndarray, book: Lying, rise: float = RISE[0
 
 
 def _push_straight(
-    planner: Planner, start: np.ndarray, skew: float, book: Lying, rise: float
+    planner: Planner, start: np.ndarray, skew: float, shove: Shove, rise: float
 ) -> np.ndarray | None:
-    """Push towards the user, straightening the hand on the way if it had to come down at an angle.
+    """Push along, straightening the hand on the way if it had to come down at an angle.
 
     The book turns until it is square against both fingers, so it ends up as straight as the hand does.
     """
     solver, path = planner.solver, [Reach(start, 0.0, JOINT_MARGIN)]
-    x, y, z = solver.at(start)[0]
+    begin, ahead = solver.at(start)[0], np.array([*shove.towards, 0.0])
+    across = np.arctan2(ahead[1], ahead[0]) + np.pi / 2
     # A little further than needed, because the arm lags behind by a few mm while it pushes.
-    end = EDGE + STICKS_OUT + 0.005 - book.length - FINGER
+    far = shove.until + 0.005 - FINGER - begin @ ahead
+    leaning = turn_about(np.cross(ahead, (0.0, 0.0, 1.0)), LEAN)
+    for part in (1 / 3, 2 / 3, 1.0):  # still behind the book
+        lean = turn_about(np.cross(ahead, (0.0, 0.0, 1.0)), LEAN * part)
+        pose = solver.solve(path[-1].joints, begin, lean @ hand_down(across + skew))
+        if pose is None or solver.touching():
+            return None
+        path.append(pose)
     for t in np.linspace(0, 1, 21)[1:]:
         turned, up = skew * max(1 - 2 * t, 0.0), rise * min(4 * t, 1.0)
-        pose = solver.solve(path[-1].joints, (x + (end - x) * t, y, z + up), hand_down(np.pi / 2 + turned))
+        at = begin + ahead * far * t + (0, 0, up)
+        pose = solver.solve(path[-1].joints, at, leaning @ hand_down(across + turned))
         if pose is None or pose.margin < JOINT_MARGIN or solver.touching():
             return None
         if np.abs(pose.joints - path[-1].joints).max() > np.radians(15):
@@ -153,7 +188,11 @@ def pinch(planner: Planner, joints: np.ndarray, book: Lying) -> tuple[Legs, np.n
     for fingers, beyond in product(ways, PINCH_X):
         if beyond > book.sticks_out - FINGER:
             continue
-        at = near_side + along * (EDGE + beyond - near_side[0]) / along[0] + (0, 0, book.thick / 2 + 0.0005)
+        at = (
+            near_side
+            + along * (EDGE + beyond - near_side[0]) / along[0]
+            + (0, 0, book.on + book.thick / 2 + 0.0005)
+        )
         far_edge = at - outward * (book.width - PINCH_IN)
         for start in level_poses(planner, at, _level(fingers)):
             rotation = solver.at(start.joints)[1]
@@ -172,7 +211,7 @@ def pinch(planner: Planner, joints: np.ndarray, book: Lying) -> tuple[Legs, np.n
                 # In the centre the arm can't swing the book right up on the spot, so it draws it closer on the way.
                 for closer in (0.0, 0.05, 0.10, 0.15):
                     tip = Tip(
-                        (far_edge[0], far_edge[1], 0.002),
+                        (far_edge[0], far_edge[1], book.on + 0.002),
                         tuple(side * along),
                         tuple(np.array([0.0, side * closer, 0.0]) - back_on),
                         True,
@@ -200,7 +239,9 @@ def _can_leave(planner: Planner, joints: np.ndarray) -> bool:
     """Once the book stands and has been let go of, can the hand get up and away from it?"""
     try:
         legs = planner.back_up(joints)
-        return bool(planner.solver.at(legs[-1][-1])[0][2] > planner.solver.at(joints)[0][2] + GETS_AWAY)
+        return bool(legs) and bool(
+            planner.solver.at(legs[-1][-1])[0][2] > planner.solver.at(joints)[0][2] + GETS_AWAY
+        )
     except NoPath:
         return False
     finally:

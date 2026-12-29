@@ -27,7 +27,8 @@ from ancilla.scene import TableScene, lived_in_desk
 
 HOLD = 5.0  # seconds
 SLID = 0.005  # further than this in the fingers while it is held up counts as slipping
-KNOWN = tuple(name for name in OBJECTS if grips(name))
+# Cutlery and napkins aren't taken from above like the rest: see check_cutlery.py.
+KNOWN = tuple(name for name, kind in OBJECTS.items() if grips(name) and not kind.flat)
 BOOKS = tuple(name for name in KNOWN if OBJECTS[name].lies and OBJECTS[name].core > THINNEST / 2)
 OPEN_SPOTS = tuple(name for name, spot in L.SPOTS.items() if not spot.is_container)
 
@@ -87,7 +88,9 @@ def carry_out(env: TableScene, thing: str, spot: str) -> dict:
     bumped = [
         name
         for name, old in before.items()
-        if name != thing and np.linalg.norm(env.object_pose(name)[0] - old) > DISTURBED
+        if name != thing
+        and np.linalg.norm(env.object_pose(name)[0] - old) > DISTURBED
+        and not (OBJECTS[name].kept_in == thing and mover.in_cup(name))  # it goes along with its cup
     ]
     touched = bool(np.linalg.norm(env.object_pose(thing)[0] - before[thing]) > DISTURBED)
     touched = touched or thing in mover.holding.values()  # stuck in a hand is no refusal, even barely lifted
@@ -101,7 +104,7 @@ def carry_out(env: TableScene, thing: str, spot: str) -> dict:
         "turned": turned,
         "touched": touched,
         "on_edge": is_book(thing)
-        and mover.posture(thing) == "standing on its edge"
+        and mover.posture(thing) in ("standing on its edge", "standing upright")
         and thing not in mover.holding.values(),
         "bumped": bumped,
         "seconds": result.seconds,

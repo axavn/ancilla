@@ -44,10 +44,16 @@ class Grip:
     offset: tuple[float, float] = (0.0, 0.0)  # from the object's middle, in its own x and y
     # Held by a wall that leans outwards, a thing tips until that wall is flat against the fingertips: this far, in radians.
     droop: float = 0.0
+    level: bool = (
+        False  # it lies flat on the table with its face up, and the hand pinches it across its own x axis
+    )
 
     @property
     def hand(self) -> np.ndarray:
         """How the hand is turned, seen from the object it holds."""
+        if self.level:
+            x = np.cos(self.across or 0.0)
+            return np.array([[x, 0, 0], [0, 0, 1], [0, -x, 0]], float)
         down, c, s = hand_down(self.across or 0.0), np.cos(self.droop), np.sin(self.droop)
         if not self.droop:
             return down
@@ -175,6 +181,8 @@ def grips(name: str) -> tuple[Grip, ...]:
     """Ways to hold an object, best first. Empty if there are none, such as for things that are too wide."""
     top = OBJECTS[name].height
     low, high = max(LOWEST, top - PALM), max(LOWEST, top - PAD_ABOVE - 0.002)
+    if OBJECTS[name].kept_in:  # only the very top sticks out
+        low = high
     heights = np.unique(np.round(np.linspace(low, high, 5), 4))
     found: list[tuple[float, Grip]] = []
     for degrees in range(0, 180, 15):
@@ -192,6 +200,18 @@ def grips(name: str) -> tuple[Grip, ...]:
     if round_about and np.hypot(*best.offset) < 0.001:
         return (Grip(best.height, best.width),)
     return tuple(_tidy(grip) for _, grip in found[:6])
+
+
+@cache
+def level_grip(name: str) -> Grip:
+    """How to pick up something thin that lies flat: by its middle, right above the table."""
+    model, _ = _alone(name)
+    solid = np.flatnonzero(model.geom_contype)
+    middle = np.array([0.0, 0.0, OBJECTS[name].height / 2])
+    inside = np.all(np.abs(middle - model.geom_pos[solid]) <= model.geom_aabb[solid, 3:], axis=1)
+    parts = solid[inside]
+    width = 2 * float((np.abs(model.geom_pos[parts, 0]) + model.geom_aabb[parts, 3]).max())
+    return Grip(LOWEST + 0.0004, width, 0.0, level=True)
 
 
 def _tidy(grip: Grip) -> Grip:

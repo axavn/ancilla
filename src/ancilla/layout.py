@@ -35,8 +35,11 @@ LAPTOP_SIZE = (0.215, 0.304, 0.011)  # depth, width, thickness when shut: a 13-i
 SCREEN_TILT = radians(20)  # how far the open screen leans back from upright
 LAMP = (-0.40, -0.80)
 LAMP_SWITCH = (-0.20, -0.82, 0.018)  # on its cord: the lamp hangs over its own base, where no hand fits
-RACK = (-0.02, -0.26)  # holds the iPad in front and the notebook behind, on edge and facing the user
-RACK_SIZE = (0.14, 0.25, 0.07)
+# Against the wall, right beside the tub, so that the table in front of it stays free (owner, 2026-12-28). It holds the iPad
+# and the notebook on edge, with their ends towards the user, like two more books in the row beside it.
+RACK = (-0.32, -0.28)
+RACK_TURN = pi / 2  # anticlockwise from facing the user: the iPad's screen faces to the right
+RACK_SIZE = (0.14, 0.25, 0.07)  # before it is turned
 RACK_FLOOR = 0.006
 # The two are about equally tall: the palm is so wide that it would hit a neighbour that stood higher.
 RACK_SLOT = 0.044  # the slots are this far either side of its middle. Open fingers reach 6.7 cm out from what they grip
@@ -67,17 +70,53 @@ def _laptop_footprint() -> Footprint:
     )
 
 
-TAKEN = (_laptop_footprint(), Footprint(*RACK, *RACK_SIZE[:2]), Footprint(*LAMP, 0.15, 0.15))
+TAKEN = (_laptop_footprint(), Footprint(*RACK, *RACK_SIZE[:2], RACK_TURN), Footprint(*LAMP, 0.15, 0.15))
+
+
+def _in_rack(slot: float) -> tuple[float, float, float, float]:
+    """Where something stands in the slot this far from the middle of the rack: x, y, height and turn."""
+    x, y = RACK
+    return x + slot * cos(RACK_TURN), y + slot * sin(RACK_TURN), RACK_FLOOR, pi / 2 + RACK_TURN
+
+
+# The pencil cup is 16 cm from the wall, so that the hand, which is 20 cm wide, has room whichever way a pen is turned.
+CUP, PENCIL_CUP = (0.42, -0.83), (-0.34, 0.80)
+CUP_FLOOR = 0.006  # what is in a cup stands on its bottom...
+CUTLERY_OUT, PENS_OUT = 0.010, 0.018  # ...each piece this far to its own side. Cutlery has wide heads...
+LEANS_IN_CUP = radians(5.5)  # ...and leans outwards against the rim
+# Flush with the front edge of the table: a napkin is slid over that edge to get hold of it.
+NAPKINS = (0.414, -0.68)
+STACK_HEIGHT, NAPKIN_THICK = (
+    0.009,
+    0.003,
+)  # the part of the stack that stays, and each of the loose ones on top
+
+
+def _in_cup(side: float, cup=CUP, out: float = CUTLERY_OUT) -> tuple[float, float, float, float]:
+    """Standing in a cup, against this side of it (radians)."""
+    return cup[0] + out * cos(side), cup[1] + out * sin(side), CUP_FLOOR, side
+
 
 # Things that always start tidy, in a place of their own: x, y, height of what they stand on, turn. Dinner things
 # are in the front left corner, office things on the right. Everything else starts scattered in START_AREA.
 HOMES: dict[str, tuple[float, float, float, float]] = {
-    "ipad": (RACK[0] + RACK_SLOT, RACK[1], RACK_FLOOR, pi / 2),
-    "notebook": (RACK[0] - RACK_SLOT, RACK[1], RACK_FLOOR, pi / 2),
-    "utensil_cup": (0.42, -0.83, 0.0, 0.0),
-    "napkins": (0.40, -0.68, 0.0, 0.0),
-    "pencil_cup": (-0.38, 0.80, 0.0, 0.0),
+    "ipad": _in_rack(RACK_SLOT),
+    "notebook": _in_rack(-RACK_SLOT),
+    "utensil_cup": (*CUP, 0.0, 0.0),
+    "napkins": (*NAPKINS, 0.0, 0.0),
+    "pencil_cup": (*PENCIL_CUP, 0.0, 0.0),
     "charger": (0.42, 0.80, 0.0, pi),
+} | {
+    # What can be taken out of the cup and off the stack one at a time, bottom one first.
+    "fork": _in_cup(0.5),
+    "spoon": _in_cup(2.6),
+    "knife": _in_cup(4.7),
+    "pencil": _in_cup(pi / 3, PENCIL_CUP, PENS_OUT),
+    "blue_pen": _in_cup(pi, PENCIL_CUP, PENS_OUT),
+    "red_pen": _in_cup(5 * pi / 3, PENCIL_CUP, PENS_OUT),
+    "napkin_1": (*NAPKINS, STACK_HEIGHT, 0.0),
+    "napkin_2": (*NAPKINS, STACK_HEIGHT + NAPKIN_THICK, 0.0),
+    "napkin_3": (*NAPKINS, STACK_HEIGHT + 2 * NAPKIN_THICK, 0.0),
 }
 
 
@@ -145,7 +184,7 @@ SPOTS: dict[str, Spot] = {
         # The back row: things put away.
         Spot(
             "back_left_corner",
-            (-0.32, -0.60, 0.0),
+            (-0.31, -0.62, 0.0),
             ("left",),
             "put away at the back, far left",
             BACK,
@@ -154,12 +193,12 @@ SPOTS: dict[str, Spot] = {
         ),
         Spot(
             "back_left",
-            (-0.32, -0.35, 0.0),
+            (-0.32, -0.50, 0.0),
             ("left",),
             "put away at the back, on the left",
             BACK,
             put_away=True,
-            row=tuple(0.096 - ROW_STEP * k for k in range(4)),
+            row=(ROW_STEP, 0.0, -ROW_STEP),
         ),
         Spot(
             "back_right",
@@ -186,26 +225,36 @@ SPOTS: dict[str, Spot] = {
 
 # Where one arm sets something down for the other to pick up, best first. They are not in SPOTS: the agent never
 # gets to choose them. "middle" has to stay clear; "front_middle" is table_centre, used only in passing.
+# The middle is 4 cm to the left, or the palm would touch the laptop when a hand picks up a pen there.
 PASSING = ("middle", "front_middle")
 PLACES = SPOTS | {
     name: Spot(name, position, ARMS, "for passing things between the arms", any_way_round=True)
-    for name, position in (("middle", (-0.05, 0.0, 0.0)), ("front_middle", SPOTS["table_centre"].position))
+    for name, position in (("middle", (-0.05, -0.04, 0.0)), ("front_middle", SPOTS["table_centre"].position))
 }
 
 
 # Places to turn a book upright, for the arm that fills the row. It takes hold of the top end from the side and swings it
-# up over the bottom end, and then has to get it to the row past the rack. All 54 places in a grid were worked out for
-# all four books, on a desk with nothing but its tidy things. These work for each of them, and none right of the middle.
+# up over the bottom end, and then has to get it to the row past the rack. All 108 places in a grid were worked out for
+# all four books, on a desk with nothing but its tidy things. These work for each of them, with every place in the row.
 ROW_ARM = "left"
 _WHERE_IT_WORKS = {  # which way the bottom end points: x, and the y that go with it
     115: {
-        0.30: (-0.12, -0.18, -0.24),
-        0.24: (-0.12, -0.18, -0.24),
-        0.18: (-0.24,),
-        0.36: (-0.12, -0.18, -0.24),
+        0.30: (-0.12, -0.18, -0.24, -0.30),
+        0.24: (-0.12, -0.18, -0.24, -0.30),
+        0.18: (-0.24, -0.30),
+        0.36: (-0.12, -0.18, -0.24, -0.30),
     },
-    90: {0.30: (-0.12, -0.18, -0.24), 0.24: (-0.12, -0.18), 0.36: (-0.18, -0.24)},
-    140: {0.30: (-0.18, -0.24), 0.24: (-0.18, -0.24), 0.36: (-0.06, -0.12, -0.18, -0.24)},
+    90: {
+        0.30: (-0.12, -0.18, -0.24, -0.30),
+        0.24: (-0.12, -0.18),
+        0.36: (-0.18, -0.24, -0.30),
+    },
+    140: {
+        0.30: (-0.18, -0.24, -0.30),
+        0.24: (-0.18, -0.24, -0.30),
+        0.18: (-0.18, -0.24, -0.30),
+        0.36: (-0.06, -0.12, -0.18, -0.24, -0.30),
+    },
 }
 CLEARINGS = tuple(
     Spot(f"clearing_{k}", (x, y, 0.0), ARMS, "for turning a book upright", turn=turn)

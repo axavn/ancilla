@@ -3,10 +3,12 @@
 from math import hypot
 
 from . import layout as L
-from .desk import HOME_PLACES, LAPTOP, Outcome, Seen
+from .desk import HOME_PLACES, LAPTOP, Outcome, Seen, on_the_stack
 from .eyes import OFF, TURNED, Eyes
 from .grips import grips
 from .mover import Mover, OnTick
+from .napkins import on_stack, on_top_of
+from .objects import OBJECTS
 from .scene import TableScene
 
 TRIES = 3  # how often to go for something before telling the agent that it didn't work
@@ -41,11 +43,16 @@ class SimDesk:
         for arm, held in self.mover.holding.items():
             if held == thing:
                 return f"In the {arm} hand"
+        eyes = self.mover.eyes
+        if on_stack(eyes, thing):
+            return on_the_stack(thing, on_top_of(eyes, thing))
+        if self.mover.in_cup(thing):
+            return f"In the {OBJECTS[thing].kept_in}"
         posture = self.mover.posture(thing)
         resting = f", {posture}" if posture else ""
         if spot:
             return f"On {spot}{resting}"
-        x, y, z = self.mover.eyes.middle(thing)
+        x, y, z = eyes.middle(thing)
         if z < -0.05:
             return "On the floor, out of reach"
         if thing in L.HOMES and hypot(x - L.HOMES[thing][0], y - L.HOMES[thing][1]) < AT_HOME:

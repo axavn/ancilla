@@ -12,6 +12,7 @@ from itertools import count, product
 import mujoco
 import numpy as np
 
+from .objects import OBJECTS
 from .reach import (
     CLEARANCE,
     GRASP_HEIGHT,
@@ -28,6 +29,7 @@ from .reach import (
 TRAVEL_HEIGHT = 0.30  # the hand crosses the table at least this high, clear of the bin and tall objects
 BACK_OUT = (0.09, 0.075, 0.06)  # how far the hand pulls back after laying something down, best first
 MOST_TILT = np.radians(20)  # while crossing with something in the hand. At 49 degrees the textbook slid out
+MOST_TILT_LIGHT = np.radians(40)  # a pen or a fork, which weighs next to nothing, can't slide out so easily
 CHECK_EVERY = np.radians(2)  # test for bumps at least this often along the way
 
 RISE = 0.02  # going straight up is worked out in steps of this many metres
@@ -78,7 +80,14 @@ class Planner:
         tipping = [np.array([pose.joints for pose in self._tipping(way[-1], tip)])] if tip else []
         climb = self._rise(last[0], travel, name)  # come down the whole way from there, not just the end
         whole = np.concatenate([climb[::-1], last[1:]])
-        return [*self._across(joints, whole[0], name, travel), whole, *tipping]
+        try:
+            there = self._across(joints, whole[0], name, travel)
+        except NoPath:
+            if from_here:
+                raise
+            # From its resting pose there is a way, or `way_down` would have said so. So go by there.
+            there = [*self.home(joints), *self._across(HOME, whole[0], name, travel)]
+        return [*there, whole, *tipping]
 
     def home(self, joints: np.ndarray) -> Legs:
         return self._across(joints, HOME, "its resting pose")
@@ -106,32 +115,17 @@ class Planner:
             raise NoPath(f"the {self.arm} arm can't move straight up from there")
         return [np.array([pose.joints for pose in path])]
 
-    def shift(self, joints: np.ndarray, by: np.ndarray) -> Legs:
-        """A few centimetres in a straight line, still holding something that stands on the table."""
-        self.solver.ignored |= self.solver.target
-        position, rotation = self.solver.at(joints)
-        here = Reach(joints, 0.0, max(self.solver.room(joints), JOINT_MARGIN))
-        path = self.solver.straight_line(here, position, position + by, rotation, steps=5)
+    def pull_out(self, joints: np.ndarray, height: float) -> Legs:
+        """Straight up out of a cup, brushing past the cup and what else is in it."""
+        solver = self.solver
+        solver.ignored |= solver.target
+        position, rotation = solver.at(joints)
+        here = Reach(joints, 0.0, max(solver.room(joints), JOINT_MARGIN))
+        steps = int(np.ceil(height / 0.01))
+        path = solver.straight_line(here, position, position + (0, 0, height), rotation, steps)
         if path is None:
-            raise NoPath(f"the {self.arm} arm can't move that way from there")
+            raise NoPath(f"the {self.arm} arm can't pull it straight up from there")
         return [np.array([pose.joints for pose in path])]
-
-    def level(self, joints: np.ndarray, corner: np.ndarray, turn: np.ndarray, by: np.ndarray) -> Legs:
-        """Turn what is held about the corner it rests on, and then move it along the table."""
-        self.solver.ignored |= self.solver.target
-        position, rotation = self.solver.at(joints)
-        position, rotation = corner + turn @ (position - corner), turn @ rotation
-        levelled = self.solver.solve(joints, position, rotation)
-        path = None
-        if (
-            levelled
-            and not self.solver.touching()
-            and np.abs(levelled.joints - joints).max() < np.radians(20)
-        ):
-            path = self.solver.straight_line(levelled, position, position + by, rotation, steps=5)
-        if path is None:
-            raise NoPath(f"the {self.arm} arm can't move that way from there")
-        return [np.array([joints, *(pose.joints for pose in path)])]
 
     def back_up(self, joints: np.ndarray) -> Legs:
         """Straight up, away from an object that the open fingers are still touching or around."""
@@ -250,11 +244,12 @@ class Planner:
         obstacles = solver.loose & ~solver.held & ~solver.target
         if solver.ignored[obstacles].all():
             return None
+        already = solver.ignored.copy()
         solver.ignored[obstacles] = True
         way = search()
         if way and tip:
             way = [*way, *self._tipping(way[-1], tip)]
-        solver.ignored[obstacles] = False
+        solver.ignored[:] = already
         if way is None:
             return None
         hit = set()
@@ -262,7 +257,7 @@ class Planner:
             solver.at(pose.joints)
             hit.update(name for pair in solver.touching() for name in pair)
         names = {str(name) for name in solver.owner[obstacles]}
-        if found := sorted(hit & names):
+        if found := solver.without_contents(hit & names):
             return found
         # Nothing is at the spot itself, so it is on the way there. Which one, if it alone were gone, would open it?
         for name in sorted(names):
@@ -291,8 +286,9 @@ class Planner:
         for joints in poses:
             solver.at(joints)
             near.update(str(thing) for pair in solver.touching(CLEARANCE) for thing in pair if thing in loose)
-        why = f" because of the {' and the '.join(sorted(near))}" if near else ""
-        return NoPath(f"the {self.arm} arm has no clear way to {name}{why}", sorted(near))
+        near = solver.without_contents(near)
+        why = f" because of the {' and the '.join(near)}" if near else ""
+        return NoPath(f"the {self.arm} arm has no clear way to {name}{why}", near)
 
     def _rise(self, start: np.ndarray, height: float, name: str) -> np.ndarray:
         """Straight up to this height, and on until nothing is close any more.
@@ -318,6 +314,16 @@ class Planner:
         return np.array([pose.joints for pose in poses])
 
     def _around(self, start: np.ndarray, end: np.ndarray) -> Legs | None:
+        """The shortest way for the hand from one pose to another. What is clear one way is clear the other way too.
+
+        From a corner the search may find no way out, where it does find one in: it can only try so many places.
+        """
+        way = self._search(start, end)
+        if way is None and (back := self._search(end, start)) is not None:
+            way = [leg[::-1] for leg in back[::-1]]
+        return way
+
+    def _search(self, start: np.ndarray, end: np.ndarray) -> Legs | None:
         """The shortest way for the hand from one pose to another, round everything that is in between.
 
         This is A*, as drones use it. A drone is a point, but an arm has seven joints, and trying out every combination
@@ -392,7 +398,10 @@ class Planner:
     def _level_enough(self) -> bool:
         """In the pose just checked, is the hand upright enough for what it carries not to slide out?"""
         solver = self.solver
-        return solver.held_qpos is None or solver.data.site_xmat[solver.site][8] < -np.cos(MOST_TILT)
+        if solver.held_qpos is None:
+            return True
+        most = MOST_TILT_LIGHT if OBJECTS[solver.holds[0]].kept_in else MOST_TILT
+        return bool(solver.data.site_xmat[solver.site][8] < -np.cos(most))
 
     def _clear(self, joints: np.ndarray, clearance: float) -> bool:
         self.solver.at(joints)

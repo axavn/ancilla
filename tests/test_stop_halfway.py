@@ -5,6 +5,7 @@ import pytest
 
 from ancilla import layout as L
 from ancilla.mover import Mover
+from ancilla.objects import OBJECTS
 from ancilla.scene import TableScene
 
 
@@ -74,13 +75,20 @@ def test_a_book_stopped_while_it_is_laid_flat():
     desk.works("cookbook", "table_left")
 
 
-def test_a_book_stopped_while_a_flat_one_is_stood_up():
-    desk = Desk("cookbook", "can", cookbook=(0.30, -0.40), can=(0.30, 0.30))
-    desk.works("cookbook", "table_left")
-    result = desk.put("cookbook", "back_left", lambda: 0.3 < abs(desk.env.rotation("cookbook")[2, 2]) < 0.8)
-    assert not result.ok
+@pytest.mark.parametrize("lean", [3, 40, 80])
+def test_a_flat_book_stopped_while_both_hands_stand_it_up(lean):
+    desk = Desk("cookbook", "can", can=(0.30, 0.30))
+    desk.env.lay("cookbook", (0.28, -0.12, 0.001), OBJECTS["cookbook"].lies)
+    tilter = desk.mover.tilter
+    result = desk.put("cookbook", "back_left", lambda: tilter.carrying and desk.lean("cookbook") > lean)
+    assert not result.ok and "stopped" in result.reason
+    before = desk.lean("cookbook")
+    for _ in range(100):  # both hands keep it exactly where it is
+        desk.mover.arms.tick()
+    assert abs(desk.lean("cookbook") - before) < 3
     desk.mover.arms.resume()
-    desk.works("can", "trash_bin")
+    desk.works("can", "trash_bin")  # needs both hands empty, so the book is laid down again first
+    assert desk.lean("cookbook") < 2 and not tilter.carrying
     desk.works("cookbook", "back_left")
 
 

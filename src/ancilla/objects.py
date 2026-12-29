@@ -188,9 +188,9 @@ def _chip_bag(s: Shapes) -> None:
 
 
 def _napkins(s: Shapes) -> None:
-    # A flat stack. One solid block for now: real cloth comes with the napkin skill.
-    half, h, layers = 0.0825, 0.025, 8
-    s.collide("box", (half, half, h / 2), (0, 0, h / 2), 0.04)
+    """The part of the stack that stays where it is. The napkins that can be taken lie on top of it."""
+    half, h, layers = NAPKIN / 2, L.STACK_HEIGHT, 5
+    s.collide("box", (half, half, h / 2), (0, 0, h / 2), 0.04, friction=PAPER)
     for i in range(layers):
         shift = 0.0012 * ((i * 5) % 3 - 1)
         s.show(
@@ -199,8 +199,27 @@ def _napkins(s: Shapes) -> None:
             (shift, -shift, (i + 0.5) * h / layers),
             rgba=(0.93, 0.91, 0.86, 1) if i % 2 else (0.85, 0.83, 0.78, 1),
         )
-    s.show("box", (half - 0.002, 0.0006, 0.0002), (0, 0, h), rgba=(0.80, 0.78, 0.73, 1))  # the folds
-    s.show("box", (0.0006, half - 0.002, 0.0002), (0, 0, h), rgba=(0.80, 0.78, 0.73, 1))
+
+
+# One napkin, folded in four. Stiff like card: a real one would sag. It is described standing on an edge, as a book is.
+NAPKIN, PAPER = 0.165, 0.4  # length of its sides, and how rough paper is. A fingertip is 1.0
+
+
+def _napkin(s: Shapes, place: int) -> None:
+    """The one in this place on the stack, 1 at the bottom. No two are exactly the same size, and that has a reason: when two
+    equal boxes lie exactly on top of each other, MuJoCo finds one contact more than it has room for, and stops."""
+    half, thick = NAPKIN / 2, L.NAPKIN_THICK / 2
+    side = half - 0.0003 * place
+    s.collide("box", (side, thick, side), (0, 0, half), 0.005, friction=PAPER, firm=True)
+    s.show("box", (half - 0.001, thick - 0.0004, half - 0.001), (0, 0, half), rgba=(0.95, 0.93, 0.88, 1))
+    fold = (0.80, 0.77, 0.71, 1)
+    for size, at in (
+        ((half - 0.002, thick - 0.0002, 0.0005), (0, 0, half)),
+        ((0.0005, thick - 0.0002, half - 0.002), (0, 0, half)),
+        ((half - 0.008, thick - 0.0002, 0.0012), (0, 0, 0.010)),
+        ((half - 0.008, thick - 0.0002, 0.0012), (0, 0, NAPKIN - 0.010)),
+    ):
+        s.show("box", size, at, rgba=fold)
 
 
 def _cup(s: Shapes, h: float, colour, mass: float) -> None:
@@ -212,51 +231,68 @@ def _cup(s: Shapes, h: float, colour, mass: float) -> None:
 
 
 # What stands in a cup sticks out by 2.3 cm at most: the palm is 3.6 cm above the grip point, and would hit
-# anything longer when the whole cup is picked up. For now it is all one piece with the cup.
+# anything longer when the whole cup is picked up.
 CUP_RADIUS, STICKS_OUT = 0.037, 0.023
 
 
+PENCIL_CUP = 0.12  # height of the cup
+PEN = (0.009, 0.007, PENCIL_CUP + STICKS_OUT - L.CUP_FLOOR)  # width, thickness, length
+
+
 def _pencil_cup(s: Shapes) -> None:
-    h = 0.12
-    _cup(s, h, (0.30, 0.33, 0.36, 1), 0.15)
-    yellow, wood, blue = (0.95, 0.72, 0.15, 1), (0.88, 0.72, 0.52, 1), (0.12, 0.22, 0.60, 1)
-    top = h + STICKS_OUT
-    for angle, drop, kind in (
-        (0.3, 0.000, yellow),
-        (1.6, 0.007, blue),
-        (2.8, 0.003, yellow),
-        (4.0, 0.010, (0.7, 0.12, 0.12, 1)),
-        (5.2, 0.005, yellow),
-    ):
-        out = np.array([np.cos(angle), np.sin(angle), 0])
-        foot, tip = -out * 0.020 + (0, 0, 0.008), out * 0.027 + (0, 0, top - drop)
-        near = tip + (foot - tip) * (0.10 if kind == yellow else 0.25)
-        s.rod(foot, near, 0.0036, kind, mass=0.005)
-        s.rod(near, tip, 0.0024 if kind == yellow else 0.0042, wood if kind == yellow else kind, mass=0.001)
+    _cup(s, PENCIL_CUP, (0.30, 0.33, 0.36, 1), 0.15)
+
+
+def _pen(s: Shapes, colour, pencil: bool = False) -> None:
+    """A pen or pencil standing on its blunt end. It is a bit flat, so it doesn't roll: a real pencil has six sides for that,
+    and a real pen a clip."""
+    wide, thick, long = PEN
+    r = thick / 2
+    s.collide("box", (wide / 2 - r, r, long / 2), (0, 0, long / 2), 0.004, firm=True)
+    for side in (-1, 1):
+        s.collide("cylinder", (r, long / 2), (side * (wide / 2 - r), 0, long / 2), 0.002, firm=True)
+    tip, wood, dark = long - 0.018, (0.88, 0.72, 0.52, 1), (0.15, 0.15, 0.16, 1)
+    if pencil:
+        s.show("cylinder", (0.0037, (tip - 0.012) / 2), (0, 0, (tip + 0.012) / 2), rgba=colour)
+        s.show("cylinder", (0.0037, 0.006), (0, 0, 0.006), rgba=(0.90, 0.50, 0.50, 1))  # the rubber
+        s.lathe([(AXIS, tip), (0.0037, tip), (0.0008, long - 0.003), (AXIS, long - 0.003)], wood)
+        s.lathe([(AXIS, long - 0.003), (0.0008, long - 0.003), (AXIS, long)], dark)
+        return
+    s.show("cylinder", (0.0036, tip / 2), (0, 0, tip / 2), rgba=(0.93, 0.93, 0.92, 1))
+    s.show("cylinder", (0.0040, 0.022), (0, 0, 0.022), rgba=colour)
+    s.show("box", (0.0010, 0.0008, 0.018), (0, -0.0036, 0.024), rgba=colour)  # the clip
+    s.lathe([(AXIS, tip), (0.0036, tip), (0.0010, long), (AXIS, long)], colour)
 
 
 def _utensil_cup(s: Shapes) -> None:
-    h = 0.14
-    _cup(s, h, (0.86, 0.82, 0.74, 1), 0.20)
-    top = h + STICKS_OUT
-    for angle, kind in ((0.5, "fork"), (2.6, "spoon"), (4.7, "knife")):
-        out = np.array([np.cos(angle), np.sin(angle), 0])
-        foot, neck, tip = (
-            -out * 0.018 + (0, 0, 0.008),
-            out * 0.010 + (0, 0, h - 0.018),
-            out * 0.020 + (0, 0, top - 0.002),
-        )
-        s.rod(foot, neck, 0.0030, STEEL, mass=0.03)
-        s.rod(neck, tip, 0.0030, STEEL, mass=0.01)
-        middle = (neck + tip) / 2
-        if kind == "spoon":
-            s.show("ellipsoid", (0.0135, 0.0040, (top - h + 0.018) / 2), middle, rgba=STEEL)
-        elif kind == "knife":
-            s.show("box", (0.0085, 0.0010, (top - h + 0.014) / 2), middle, rgba=STEEL)
-        else:
-            s.show("box", (0.0110, 0.0012, 0.006), neck + (0, 0, 0.010), rgba=STEEL)
-            for x in (-0.0095, -0.0032, 0.0032, 0.0095):
-                s.show("box", (0.0014, 0.0012, 0.013), middle + (x, 0, 0.007), rgba=STEEL)
+    _cup(s, CUTLERY_CUP, (0.86, 0.82, 0.74, 1), 0.20)
+
+
+CUTLERY_CUP = 0.14  # height of the cup
+CUTLERY = (0.020, 0.006, CUTLERY_CUP + STICKS_OUT - L.CUP_FLOOR)  # width of the head, thickness, length
+
+
+def _cutlery(s: Shapes, kind: str) -> None:
+    """A fork, spoon or knife standing on the end of its handle, with its flat side across y. Its handle is a thick one."""
+    (wide, thick, long), neck, handle = CUTLERY, 0.108, 0.0040
+    for half, low, high, mass in ((handle, 0, neck, 0.03), (wide / 2, neck, long, 0.01)):
+        # With round edges, as real ones have. With square ones it could balance on its side.
+        r, tall, middle = thick / 2, (high - low) / 2, (high + low) / 2
+        s.collide("box", (half - r, r, tall), (0, 0, middle), mass / 2, firm=True)
+        for side in (-1, 1):
+            s.collide("cylinder", (r, tall), (side * (half - r), 0, middle), mass / 4, firm=True)
+    s.show("box", (handle, 0.0026, 0.036), (0, 0, 0.036), rgba=STEEL)
+    s.show("box", (0.0026, 0.0018, 0.022), (0, 0, 0.092), rgba=STEEL)
+    middle, half = (long + neck) / 2, (long - neck) / 2
+    if kind == "spoon":
+        s.show("ellipsoid", (wide / 2, 0.0024, half + 0.002), (0, 0, middle - 0.002), rgba=STEEL)
+    elif kind == "knife":
+        s.show("box", (0.0070, 0.0010, half - 0.004), (0.0010, 0, middle - 0.004), rgba=STEEL)
+        s.show("ellipsoid", (0.0070, 0.0010, 0.012), (0.0010, 0, long - 0.012), rgba=STEEL)
+    else:
+        s.show("ellipsoid", (wide / 2, 0.0014, 0.013), (0, 0, neck + 0.013), rgba=STEEL)
+        for x in (-0.0084, -0.0028, 0.0028, 0.0084):
+            s.show("box", (0.0013, 0.0012, 0.0165), (x, 0, long - 0.0165), rgba=STEEL)
 
 
 def _tape_measure(s: Shapes) -> None:
@@ -368,6 +404,9 @@ class ObjectType:
     stands: Rest  # required, so that no object can be added without saying how it should sit
     lies: Rest | None = None  # how it lies when it is out to be used, if that isn't how it stands
     upright: Rest | None = None  # how it stands when it is put away, if that isn't how it stands: books only
+    flat: bool = False  # can't stand by itself, so it lies wherever it is put
+    kept_in: str | None = None  # what it stands in as long as nobody has used it
+    slides_on: float = 0.0  # let go of while it is being laid down, it slides this much further (measured)
 
 
 # How things face, seen from the chair. A book that is put away stands as on a bookshelf: the top of the page up and the
@@ -378,6 +417,9 @@ ON_A_LONG_EDGE = Rest(away=(0, 1, 0), same_every=180, either_edge=True)
 SPINE_OUT = Rest(up=(-1, 0, 0), away=(0, 0, 1))
 READY_TO_READ = Rest(up=(0, -1, 0), away=(-1, 0, 0))
 LENGTHWAYS = Rest(away=(0, 1, 0), same_every=180)
+HEAD_AWAY = Rest(up=(0, -1, 0), away=(0, 0, 1))  # cutlery: face up, handle towards the user
+POINT_AWAY = replace(HEAD_AWAY, same_every=180, either_edge=True)  # pens: straight ahead is enough
+SQUARE_ON = Rest(up=(0, -1, 0), away=(-1, 0, 0), same_every=90, either_edge=True)  # a napkin, either face up
 
 OBJECTS: dict[str, ObjectType] = {
     "mug": ObjectType(
@@ -445,8 +487,54 @@ OBJECTS: dict[str, ObjectType] = {
     ),
     "pencil_cup": ObjectType(_pencil_cup, CUP_RADIUS, CUP_RADIUS, 0.143, stands=ANY_WAY_ROUND),
     "utensil_cup": ObjectType(_utensil_cup, CUP_RADIUS, CUP_RADIUS, 0.163, stands=ANY_WAY_ROUND),
-    "napkins": ObjectType(_napkins, 0.118, 0.0825, 0.025, stands=Rest(away=(0, 1, 0), same_every=90)),
+    "napkins": ObjectType(
+        _napkins, 0.118, NAPKIN / 2, L.STACK_HEIGHT, stands=Rest(away=(0, 1, 0), same_every=90)
+    ),
     "charger": ObjectType(_charger, 0.044, 0.026, 0.028, stands=Rest(away=(1, 0, 0))),
+}
+OBJECTS |= {
+    kind: ObjectType(
+        partial(_cutlery, kind=kind),
+        0.080,
+        CUTLERY[1] / 2,
+        CUTLERY[2],
+        stands=ANY_WAY_ROUND,
+        lies=HEAD_AWAY,
+        flat=True,
+        kept_in="utensil_cup",
+    )
+    for kind in ("fork", "spoon", "knife")
+}
+OBJECTS |= {
+    name: ObjectType(
+        build,
+        0.070,
+        PEN[1] / 2,
+        PEN[2],
+        stands=ANY_WAY_ROUND,
+        lies=POINT_AWAY,
+        flat=True,
+        kept_in="pencil_cup",
+    )
+    for name, build in (
+        ("pencil", partial(_pen, colour=(0.95, 0.72, 0.15, 1), pencil=True)),
+        ("blue_pen", partial(_pen, colour=(0.12, 0.22, 0.60, 1))),
+        ("red_pen", partial(_pen, colour=(0.70, 0.12, 0.12, 1))),
+    )
+}
+NAPKINS = ("napkin_1", "napkin_2", "napkin_3")  # from the bottom up
+OBJECTS |= {
+    name: ObjectType(
+        partial(_napkin, place=place),
+        0.118,
+        L.NAPKIN_THICK / 2,
+        NAPKIN,
+        stands=ON_A_LONG_EDGE,
+        lies=SQUARE_ON,
+        flat=True,
+        slides_on=0.010,
+    )
+    for place, name in enumerate(NAPKINS, 1)
 }
 
 
@@ -455,6 +543,10 @@ def rest_at(thing: str, spot: str) -> Rest | None:
     kind, place = OBJECTS[thing], L.PLACES[spot]
     if place.is_container:
         return None
+    if kind.flat:  # nobody minds which way it points where it is only passed on or put away
+        if place.any_way_round:
+            return replace(kind.lies, same_every=90, within=45)
+        return replace(kind.lies, same_every=90) if place.put_away else kind.lies
     if place.any_way_round:
         return replace(kind.stands, away=None)
     if place.turn is not None:  # exactly so, or the arm can't swing it upright from there
@@ -464,6 +556,12 @@ def rest_at(thing: str, spot: str) -> Rest | None:
     if kind.lies and not place.put_away:
         return kind.lies
     return replace(kind.stands, angled=place.angled)
+
+
+def lies_there(thing: str, spot: str) -> bool:
+    """Does it lie flat on this spot, instead of standing?"""
+    rest, lies = rest_at(thing, spot), OBJECTS[thing].lies
+    return rest is not None and lies is not None and rest.up == lies.up
 
 
 def is_book(thing: str) -> bool:

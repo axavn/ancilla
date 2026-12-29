@@ -7,7 +7,8 @@ which object goes to which named spot. Ordinary code moves the arms.
 arms do it, one at a time: they pass things across if they have to, set them down facing the right way, lay books flat to
 be read, stand them upright in a row when they are put away, and check that it worked. The laptop is carried by both arms, and the bowl by its rim.
 The arms see everything slightly wrong, as a real robot would. When a grab fails they look again and retry, and if that doesn't help
-the agent is told why and tries something else. Only the napkins can't be picked up yet.
+the agent is told why and tries something else. They can also take one fork, spoon, knife, pen or pencil out of its cup, pick it up again from the table, and take one napkin off the stack.
+A book that lies flat is tipped up by both arms together, without going over the edge of the table.
 
 The plan, decisions and next steps are in [HANDOFF.md](HANDOFF.md).
 
@@ -37,11 +38,12 @@ Install [uv](https://docs.astral.sh/uv/), then run these in this folder:
     uv run python scripts/check_pick.py --pass    # step 3: objects that have to be passed across (three minutes)
     uv run python scripts/check_grips.py           # step 5: lift every object and hold it for 5 s (30 s)
     uv run python scripts/check_grips.py --desk    # step 5: move every object on a full desk (a minute)
-    uv run python scripts/check_grips.py --flat    # step 5: put away books that lie flat (a minute)
+    uv run python scripts/check_grips.py --flat    # step 5: put away books that lie flat (seven minutes)
     uv run python scripts/check_containers.py     # step 3: several things in the tub and the bin (a minute)
     uv run python scripts/check_agent.py           # step 6: grades the agent, with fake arms (a minute)
     uv run python scripts/check_agent.py --sim     # step 6: the same, with the simulated arms (two minutes)
     uv run python scripts/check_eyes.py            # step 7: does looking again help when it sees things slightly wrong? (two minutes)
+    uv run python scripts/check_cutlery.py         # cutlery, pens and napkins, one at a time (a minute)
     uv run python scripts/check_setup.py agent     # asks Claude one question through your Claude plan
     uv run pytest
 
@@ -57,12 +59,14 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
 | `src/ancilla/objects.py` | Everything the arms may one day pick up: size, weight, looks, and how it should sit |
 | `src/ancilla/grips.py` | Works out how to hold an object from its shape |
 | `src/ancilla/flat.py` | Plans how to stand up a book that lies flat |
+| `src/ancilla/napkins.py` | Plans how to slide one napkin off the stack |
 | `src/ancilla/upright.py` | Plans how to turn a book upright for the row, and back |
 | `src/ancilla/both_hands.py` | Carries the open laptop with both arms |
 | `src/ancilla/furniture.py` | How the laptop, the lamp and the rack are built |
 | `src/ancilla/scene.py` | Puts it all together: Menagerie's two arms, the work table, the wall and random starts |
 | `src/ancilla/reach.py` | Inverse kinematics: finds joint angles that put a hand somewhere without hitting anything |
 | `src/ancilla/paths.py` | Plans the way there: lift, the shortest clear way across (A*), come straight down |
+| `src/ancilla/contacts.py` | Keeps the simulator from stopping when two boxes touch exactly parallel |
 | `src/ancilla/arms.py` | Drives the motors along the plan, notices when an arm is blocked, and handles Stop |
 | `src/ancilla/eyes.py` | What the arms see: where everything is, but slightly wrong |
 | `src/ancilla/mover.py` | Picks an object up, puts it down, checks each stage, and explains failures in plain words |
@@ -93,12 +97,12 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   does what, so the agent only ever chooses an object and a spot.
 - **The desk is arranged like photos of real home desks:** the laptop set back and turned towards the chair, a lamp
   in the back corner, tidy things along the edges, and open table in front of the user.
-- **The iPad and the notebook stand 8.8 cm apart in the rack and are about equally tall.** Open fingers reach 6.7 cm
+- **The iPad and the notebook stand 8.8 cm apart in the rack, at right angles to the wall, and are about equally tall.** Open fingers reach 6.7 cm
   out from what they grip, and the palm is 20 cm wide, so it would hit a neighbour that stood higher.
 - **Pens and cutlery stick out of their cups by 2.3 cm at most.** The palm is 3.6 cm above the grip point, so
   longer ones would stop the hand from taking the whole cup.
 - **The lamp's switch is on its cord.** The lamp hangs over its own base, where no hand fits.
-- **Six things have a home, and seven of the other sixteen are scattered about.** All of them at once would leave no
+- **Everything with a home starts there, and seven of the other sixteen things are scattered about.** All of them at once would leave no
   room for a hand. The lamp stays put, and the laptop only moves when both arms carry it.
 - **The back and side spots hold two small things each,** 15 cm apart, or one big one.
 - **No shelves.** Reaching into a low shelf was by far the tightest move. Things are put away in a flat
@@ -113,8 +117,12 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   drift apart halfway and drop it.
 - **Laying a book flat needs a trick too.** The hand can't lower a book all the way,
   because the palm is wider than the book is tall. It tips the book over its spine to about 24 degrees, then lets go.
-- **A flat book is stood up at the edge of the table.** The fingers can't get under it, so the arm pushes it until it
-  sticks out, pinches it there from the side and swings it up. Then it can be picked up like anything else.
+- **A flat book is stood up by both arms, right on the table.** The fingers can't get under it. So each hand makes a fist, and the two press
+  on its sides near the top of the page and go up along a quarter circle. The bottom of the page stays on the table, so the book turns like a
+  hatch on its hinges. If there is no room for both hands where it lies, one hand first slides it over the table, never over the edge.
+- **The hands look where the hinge really is.** The arms see the book a few millimetres off, and turning it about the wrong line lifts it off
+  the table or drags it. So they check twice on the way up how far the book has turned, and correct the rest of the circle.
+- **A pen is gripped higher the more it leans.** A leaning pen sits lower in its cup, and at the usual height the fingertips would hit the rim.
 - **Hollow objects are rings of small boxes in the physics.** MuJoCo fills in the hollow of a mesh,
   so a mesh bowl would behave like a solid lump.
 - **"Half full" is a fact about the mug, not simulated liquid.** The coffee is only for looks.
@@ -125,9 +133,14 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   hit the object. Held above its middle, it also hangs steadily.
 - **Grips come from the shape.** Rays from both sides show what the two fingertips would touch. The can works from any
   side, the mug is gripped away from its handle, and books across their thickness, without anyone writing that down.
+- **A napkin is slid off its stack before it is picked up.** The fingers can't get under it. Both fingertips press on the top one and
+  slide it over the edge of the table, and the hand pinches what sticks out. Only napkins go over the edge like that. Paper is smoother than a fingertip, so the ones below stay.
+- **A fork is pulled straight up out of its cup, then laid down by tipping it over its end,** like a book. It is let go of by
+  opening the fingers only a crack. Opened all the way they dropped it, and a spoon rolled over.
 - **The bowl is held by its rim,** one finger inside. It droops about 10 degrees until its wall lies flat against the fingertips, and the
   plan takes that into account.
 - **The arms never read the real positions.** They get what `eyes.py` reports, which is off by a few millimetres and different at each look.
+  Only what stands in the rack is lined up with its slot, because the arms know exactly where the furniture is.
   Only the checks see the truth, so a move can't count as a success because the arm thinks so.
 - **A grip has to work at both ends.** How an object is held decides how it can be put down, so before
   moving, the planner pretends the object is already in the hand and looks for a way down to the spot.
@@ -157,6 +170,8 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
 - After the books and the laptop were added, it was graded again on new starts: 16 of 16 with fake arms, 8 of 8 with the simulated
   ones, and on full desks 10 of 10 with fake arms and 20 of 20 with simulated ones. One of those was "right" but not tidy: asked to set up for studying, it laid
   out the textbook first, which left no room to turn two other books upright. They stayed loose, and it said so.
+- **With pens and the new way of lifting books:** 21 of 21 with fake arms, 8 of 8 with the simulated ones, graded by the real positions.
+  All simulated grades before that went by what the arms themselves saw, which is off by a few millimetres: 5 of 6, and 5 of 5 on one full desk.
 - The agent has moved the laptop in only two graded runs. Often there is no room for it.
 - One book from a random start reached the row 24 of 24 times. With three out at once in a tight arrangement, 5 of 6 orders worked;
   in the sixth the last book found no room beside two taller ones.
@@ -172,18 +187,31 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   and then looking again wouldn't help. The agent is still told what each object is.
 - The bowl: 10 of 11 moves on an empty table and 16 of 18 on messy desks, measured with exact positions. The rest were refused.
 - **The agent with these eyes:** 10 of 12 on new starts, and 10 of 10 on full desks, where the grading is loose. Both misses were the heavy
-  textbook. When it ends up crooked at the edge of the table, the arm sometimes can't stand it up. It lays it down again and says so.
-- About 1 in 240 flat books still falls off the table while it is being stood up. No arm can pick it up from the floor.
+  textbook, which got stuck at the edge of the table. That was fixed afterwards: on the same 110 starts the arms stood it up 97 times
+  before and 110 times after, and on 60 new ones 58 times. The other two lay right in front of an arm's base and were refused.
+- **The agent with forks, napkins and the turned rack:** 26 of 26 with fake arms, 6 of 6 with the simulated ones, and 9 of 10 on full desks. The miss
+  was a textbook that couldn't get into the row past another book.
+- **The iPad and notebook can be taken out of the rack** since 2026-12-28. Before, the arms saw them a few millimetres off, inside the wood, and refused
+  every time. Now: 11 of 11 where there was room to lay them flat. Nothing can be put back into the rack, though, and in 1 of 4 agent runs on full desks
+  the notebook got stuck in a hand. The agent then asks you to take it.
+- Before the textbook fix, about 1 in 240 flat books fell off the table while it was being stood up. None did in those 170 tries, but that is
+  too few to say that it can't happen. No arm can pick it up from the floor.
+- **Small things:** on 24 new desks with three other loose things and up to three tries, 42 of 42 moves of a fork, spoon or knife worked, 43 of 44 of
+  a pen or pencil, and 16 of 18 of a napkin. About half of the cutlery and pen moves started from the cup, and the others from the table. Another 12 were refused before
+  anything was touched, because there was no room. One pen popped out of the fingers on the way. One napkin landed leaning on something. One was 20.5 mm
+  off, and the arms called that right, where 20 is allowed. A full desk seldom has a free spot for any of them.
+- Emptying the pencil cup one by one, in any order: 33 of 35 pens. The last one leans a lot, and sometimes the hand can't get around it.
+- The napkins are stiff like card, so they can't crumple or drape as real ones do. A napkin that lies on the table can't be picked up again, and it
+  can't be passed to the other arm. Cutlery can't be put back into its cup. Each needs a spot of its own.
 - Step 4 asked whether a hand can come straight down on every object, not whether it can hold it. On 24 random
   desks it could for 300 of 312 objects. The other 12 stood too close to a loose neighbour, and
-  nothing was out of reach for any other reason. The napkins are too wide for the fingers, so there the
-  open hand only had to get just above them.
-- The weights of the new objects are typical values, not measured ones. The chip bag and napkins are stiff, the pens and
-  cutlery are one piece with their cups, the charger has no cable or socket yet, and the lamp doesn't light up.
+  nothing was out of reach for any other reason.
+- The weights of the new objects are typical values, not measured ones. The chip bag and napkins are stiff, the charger has no cable or socket yet, and the lamp doesn't light up.
 - All 20 things with a grip were held up for 5 seconds without slipping by more than a millimetre. On full, lived-in desks
-  18 of 20 moves worked, and the other 2 were refused before anything was touched. That is one try for each object, so not
+  18 of 21 moves worked. Two were refused before anything was touched, and one book was stood up first and then refused. That is one try for each object, so not
   enough to say how reliable any single one is. (An earlier version, with three tries each: 53 of 60, 7 refused.)
-- Books lying flat, up to 10 degrees askew: 40 of 40 were stood up and moved. That was on an otherwise empty table.
+- Books lying flat, up to 10 degrees askew: 40 of 40 were stood up and moved, on an otherwise empty table, with exact positions. Seen slightly wrong, on a desk
+  with nothing else loose, 48 of 48 at the first try. With the final version, 12 of 12 on other starts.
 - **Laying books down and standing them up relies on a rough table top.** With a friction of 0.5, which is closer to paper on
   wood, only 27 of 40 of those moves worked, because books slid while being laid on the side spots.
 - Since things also have to face the right way, moving was measured again with one try each: 149 of 149 worked where
@@ -207,12 +235,14 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   4 of 24 times, and otherwise truthfully said there was no room left for the third.
 - There is no camera or vision. The arms get the simulator's positions with random errors added. Most numbers below and above are from
   before that, with exact positions.
-- Loose books start lying flat, at most 20 degrees askew. Turned more than 25, they can't be pushed to the edge of the table.
-- On messy desks a flat book reached the row at the first try in 7 of 13 cases. The rest were refused, nearly all naming what is in
-  the way, and the agent cleared that and tried again. It takes about 50 seconds for each book.
+- Loose books start lying flat, at most 20 degrees askew. That is easier than a real mess.
+- **Standing up a book takes room.** Both hands need space beside it. On 36 messy desks with three to five other loose things, a flat book reached the row in 22 cases.
+  The other 14 were refused, all but one before anything was touched, and each named one thing to move first. The agent
+  then moves that and tries again. The old way, over the edge of the table, needed less room and worked on 12 of 13 desks like that.
+  It takes 30 to 70 seconds for each book, plus planning.
 - Asked to set up for studying on a full desk, the agent doesn't always get the notebook or laptop in front of you, because
-  something is in the way or the left arm can't lay the notebook in the middle. It says so when that happens.
-- Objects must be standing, except books, which may also lie flat. Anything else that has fallen over is reported, not
+  there is no room to lay it flat. It says so when that happens.
+- Objects must be standing, except books and cutlery, which may also lie flat. Anything else that has fallen over is reported, not
   picked up. The iPad can't be picked up when it lies flat, because it is too thin to stand by itself.
 - A failed move is tried at most three times, and only if a hand had already gone for the object.
 - This runs on Windows 10 with an AMD GPU. One early run, before the switch to Menagerie's arm, saved an

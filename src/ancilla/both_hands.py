@@ -92,13 +92,106 @@ def trip(begin: Place, end: Place, height: float) -> list[list[Place]]:
     return [between(begin, over, 9), between(over, there, steps), between(there, down, 9)]
 
 
-class BothHands:
-    """Moves the laptop. Mover asks it to, once both hands are empty."""
+class TwoHands:
+    """What carrying something between both hands always takes: moving in step, stopping, and letting go."""
 
     def __init__(self, arms: Arms):
         self.arms = arms
+        self.thing = LAPTOP
         self.carrying = False  # still true after a stop halfway: the hands keep pressing
         self._beside = False  # are the hands down beside it, or on their way there?
+
+    @property
+    def _solvers(self) -> dict[str, ArmSolver]:
+        return {arm: self.arms.arms[arm].solver for arm in SIDE}
+
+    def _arms_meet(self, trips: dict[str, np.ndarray]) -> bool:
+        """Would the arms touch each other on the way?"""
+        left, right = self._solvers["left"], self._solvers["right"]
+        before = left.data.qpos[right.qpos].copy()
+        try:
+            for ours, theirs in zip(trips["left"], trips["right"], strict=True):
+                left.data.qpos[right.qpos] = theirs
+                left.at(ours)
+                if any("right/" in name for pair in left.touching(CLEARANCE / 2) for name in pair):
+                    return True
+            return False
+        finally:
+            left.data.qpos[right.qpos] = before
+
+    def _press(self, part: float, lift: float = 1.0) -> None:
+        """Push the hands together with this part of the full force."""
+        raise NotImplementedError
+
+    def _falling(self) -> bool:
+        return False
+
+    def _tick(self, on_tick: OnTick) -> Result | None:
+        self.arms.tick()
+        if on_tick:
+            on_tick()
+        if self.arms.stopped:
+            return Result(False, f"stopped while moving the {self.thing}{self._still()}")
+        return None
+
+    def _still(self) -> str:
+        return f"; both hands are still holding the {self.thing}" if self.carrying else ""
+
+    def _go(self, paths: dict[str, np.ndarray], goal: str, on_tick: OnTick, places=None) -> Result | None:
+        """Both arms along their paths, in step. None if they got there."""
+        if self.arms.stopped:
+            return Result(False, "stopped: the arms are frozen until someone resumes them")
+        arms = [self.arms.arms[name] for name in paths]
+        self.arms.start_together(paths)
+        while any(arm.legs for arm in arms):
+            if self.carrying:
+                self._press(1.0)
+            if problem := self._tick(on_tick):
+                return problem
+            trouble = next((arm.trouble for arm in arms if arm.trouble), None)
+            if trouble or places and self._falling():
+                self.arms.freeze()  # the other arm would go on along its half of the plan
+                return Result(
+                    False, f"{trouble or f'the {self.thing} slipped'} on the way to {goal}{self._still()}"
+                )
+        return None
+
+    def step_away(self, on_tick: OnTick) -> Result | None:
+        """Get empty hands out from beside it and home. None if they are, or never were there."""
+        if self.carrying or not self._beside:
+            return None
+        for arm in SIDE:
+            self.arms.follow(
+                arm,
+                f"above the {self.thing}",
+                lambda planner, q: planner.back_up(q),
+                on_tick,
+                target=self.thing,
+            )
+            rested = self.arms.go_home(arm, on_tick)
+            if not rested.ok:
+                return rested
+        self._beside = False
+        return None
+
+    def _release(self) -> None:
+        self.carrying = False
+        for arm in SIDE:
+            self.arms.arms[arm].pushing = np.zeros(3)
+
+    def _give_up(self, reason: str, on_tick: OnTick) -> Result:
+        """Let go, get out of the way, and say why."""
+        self.arms.freeze()
+        self._release()
+        self.step_away(on_tick)
+        return Result(False, reason)
+
+
+class BothHands(TwoHands):
+    """Moves the laptop. Mover asks it to, once both hands are empty."""
+
+    def __init__(self, arms: Arms):
+        super().__init__(arms)
         self._leans, self._gaps = LEANS[0], dict.fromkeys(SIDE, TOUCHES)
 
     # --- looking --------------------------------------------------------------------------------
@@ -129,10 +222,6 @@ class BothHands:
         return f"is turned {turned:.0f} degrees the wrong way" if turned > STRAIGHT else None
 
     # --- planning -------------------------------------------------------------------------------
-
-    @property
-    def _solvers(self) -> dict[str, ArmSolver]:
-        return {arm: self.arms.arms[arm].solver for arm in SIDE}
 
     def _plan(self, end: Place) -> tuple[list[list[Place]], dict[str, np.ndarray]]:
         """How high to carry it, how to lean the hands, and joint poses beside the laptop. Raises NoPath with why.
@@ -239,20 +328,6 @@ class BothHands:
         finally:
             solver.data.qpos[where : where + 7] = before
 
-    def _arms_meet(self, trips: dict[str, np.ndarray]) -> bool:
-        """Would the arms touch each other on the way?"""
-        left, right = self._solvers["left"], self._solvers["right"]
-        before = left.data.qpos[right.qpos].copy()
-        try:
-            for ours, theirs in zip(trips["left"], trips["right"], strict=True):
-                left.data.qpos[right.qpos] = theirs
-                left.at(ours)
-                if any("right/" in name for pair in left.touching(CLEARANCE / 2) for name in pair):
-                    return True
-            return False
-        finally:
-            left.data.qpos[right.qpos] = before
-
     def _near(self, place: Place) -> list[str]:
         """Loose things close to either side of the laptop when it is here, where the hands have to be."""
         solver, near = self._solvers["left"], []
@@ -345,34 +420,6 @@ class BothHands:
             force = -side * across * PRESS * part + (0.0, 0.0, lift * weight / 2)
             self.arms.arms[arm].pushing = force
 
-    def _tick(self, on_tick: OnTick) -> Result | None:
-        self.arms.tick()
-        if on_tick:
-            on_tick()
-        if self.arms.stopped:
-            return Result(False, f"stopped while moving the laptop{self._still()}")
-        return None
-
-    def _still(self) -> str:
-        return "; both hands are still holding the laptop" if self.carrying else ""
-
-    def _go(self, paths: dict[str, np.ndarray], goal: str, on_tick: OnTick, places=None) -> Result | None:
-        """Both arms along their paths, in step. None if they got there."""
-        if self.arms.stopped:
-            return Result(False, "stopped: the arms are frozen until someone resumes them")
-        arms = [self.arms.arms[name] for name in paths]
-        self.arms.start_together(paths)
-        while any(arm.legs for arm in arms):
-            if self.carrying:
-                self._press(1.0)
-            if problem := self._tick(on_tick):
-                return problem
-            trouble = next((arm.trouble for arm in arms if arm.trouble), None)
-            if trouble or places and self._falling():
-                self.arms.freeze()  # the other arm would go on along its half of the plan
-                return Result(False, f"{trouble or 'the laptop slipped'} on the way to {goal}{self._still()}")
-        return None
-
     def _falling(self) -> bool:
         hands = np.mean([self.arms.hand(arm)[2] for arm in SIDE])
         return self.place().z < hands - LOW - SLIPPING
@@ -393,32 +440,6 @@ class BothHands:
         if away and (problem := self._go(away, "either side of the laptop", on_tick)):
             return problem
         return self.step_away(on_tick)
-
-    def step_away(self, on_tick: OnTick) -> Result | None:
-        """Get empty hands out from beside the laptop and home. None if they are, or never were there."""
-        if self.carrying or not self._beside:
-            return None
-        for arm in SIDE:
-            self.arms.follow(
-                arm, "above the laptop", lambda planner, q: planner.back_up(q), on_tick, target=LAPTOP
-            )
-            rested = self.arms.go_home(arm, on_tick)
-            if not rested.ok:
-                return rested
-        self._beside = False
-        return None
-
-    def _release(self) -> None:
-        self.carrying = False
-        for arm in SIDE:
-            self.arms.arms[arm].pushing = np.zeros(3)
-
-    def _give_up(self, reason: str, on_tick: OnTick) -> Result:
-        """Let go, get out of the way, and say why."""
-        self.arms.freeze()
-        self._release()
-        self.step_away(on_tick)
-        return Result(False, reason)
 
 
 def _on(spot: str) -> str:

@@ -3,23 +3,25 @@
 Read this first when picking the project up in a new session. It holds what the code and README don't:
 the goal, the decisions already made, the plan, and the traps. Update it at the end of every step.
 
-**Last updated:** 2026-12-28, after the bowl's grip and step 7: the arms see things slightly wrong, look again and try again.
+**Last updated:** 2026-12-28, after the first hard skills of step 8: single forks, pens and napkins, and books
+that are stood up right on the table by both arms.
 
 ## Where things stand (2026-12-28)
 
 - **Everything up to and including step 7 is committed and pushed** on the branch `books-and-laptop`. It is not merged into `main`,
   which still ends at step 6.
-- **Step 7 is done and nothing is half-finished.** The owner has been asked what comes next and hasn't answered: fix the notebook
-  on full desks (Claude's pick, because studying is one of the two main demos) or start step 8.
-- **The owner is trying the demo themselves:** `uv run python scripts/ask.py`, with `--seed 3` for another desk. It was tried on 2026-12-28
-  on seed 0: "Throw out the garbage" in the live window, and "Can you clean this up?" as a video (7 of 7 moves). If they report something
+- **The first part of step 8 is committed there too, but not pushed:** the turned rack, single forks, napkins and pens, and the new way of
+  standing books up (see "The turned rack" and "Pens, and books without the edge").
+- **The next hard skill has not been chosen.** What is left of step 8 is in the table under "Plan" and in "The work table".
+- **The owner is trying the demo themselves:** `uv run python scripts/ask.py`, with `--seed 3` for another desk. If they report something
   odd, ask for the seed and what they typed. The errors in what the arms see are the same for the same seed, but the agent may choose differently.
+- **Set aside by the owner (2026-12-28):** cloth napkins with NeDO, and training on small objects. They said not to worry about it for now, so don't
+  start on it unasked. NeDO asks for a CUDA GPU, which this PC doesn't have.
 - **Questions waiting for the owner:**
   - Which hard skill gets RL? Claude suggests the charger.
   - Where does a half-full mug go at dinner? See "What step 6 settled".
   - A smaller chip bag and a 13 cm bowl, so that they fit in the bin and the tub? See "What step 5 settled".
-- **Known weak spots, worst first:** the notebook never gets to the middle on full desks, the heavy textbook sometimes can't be stood
-  up at the edge, and about 1 in 240 flat books falls off the table. All three are under "Crooked books at the edge of the table".
+- **Known weak spots, worst first:** the notebook once got stuck in a hand, a full desk takes the agent 5 to 9 minutes, a full desk seldom has a free spot for a napkin or fork, a flat book on a full desk often needs something moved first, a full desk can leave no room to lay the notebook or iPad flat, and a book takes 15 to 60 seconds of planning.
 - The owner also wants more objects on the desk later (see step 11).
 
 ## The goal
@@ -80,7 +82,7 @@ They often read along on their phone, so send pictures and videos to them instea
 | 5 | The easy objects: grips worked out from shape, tested on the crowded desk | done |
 | 6 | The agent, with "study" and "dinner", first on fake arms, then on the simulated ones | done |
 | 7 | Slightly wrong perception, then measure recovery and retries | done |
-| 8 | Hard skills, one at a time; each one that works is given to the agent | **next** |
+| 8 | Hard skills, one at a time; each one that works is given to the agent | single forks and napkins done, **next:** choose another |
 | 9 | Both arms moving at once, and handover in mid-air (setting down in the middle already works) | |
 | 10 | All ten instructions, final evaluation, video and write-up | |
 | 11 | After the demo: real scanned objects in the scene, then a skill learned from real data | |
@@ -102,6 +104,16 @@ Panda putting a black bowl on a plate: https://x.com/kuan_yiii/status/2137024210
   "on top of another object" as a place to put things, which doesn't exist yet: today there are only spots on the table.
 - **Then the data:** LIBERO for something close to our arms, DROID or Open X-Embodiment for real ones. Learned policies look
   through cameras, and ours has none, so camera pictures come before training.
+- **Looked up on Hugging Face (2026-12-28), when the owner asked about training on datasets.** Numbers are from the datasets' own files, and
+  word counts are from their task texts, so nobody has looked at the recordings themselves:
+  - `lerobot/libero`: simulated Panda in MuJoCo, 1,693 recordings of 40 tasks, two cameras. The best first one.
+  - `lerobot/droid_1.0.1`: real Franka, 95,658 recordings, three cameras. Of the 92,233 in `IPEC-COMMUNITY/droid_lerobot`, 311 mention a fork,
+    1,302 a spoon, 182 a knife and 233 a napkin.
+  - `IPEC-COMMUNITY/bridge_orig_lerobot`: another arm (WidowX), 53,192 recordings, 796 with a fork.
+  - `ember-lab-berkeley/robocasa365-pretrain-mg`: simulated Panda on wheels, 536,030 generated recordings.
+  - Objects: `hugging-3d/google-scanned-objects` (1,030 scans, CC BY 4.0) and `ai-habitat/ycb` (CC BY 4.0, with collision shapes).
+- **RL doesn't use such recordings.** It learns by trying, with a score. Recordings are for imitation learning. Our rules could also make
+  recordings of our own desk, which would fit our objects exactly. That is an idea, not something agreed.
 - **Training:** this PC has no CUDA. A small model may be possible on the processor; large datasets need a rented GPU.
 - Compare it with the rule-based way on the same random starts, as planned for RL.
 
@@ -143,12 +155,12 @@ Panda putting a black bowl on a plate: https://x.com/kuan_yiii/status/2137024210
 
 - **Grips are computed from the shape** (`grips.py`), not written by hand: rays from both sides show what the fingertips
   would touch, at 12 angles and 5 heights. The planner then finds one that works at both ends. Everything has a grip
-  except the napkins. The bowl is wider than the fingers open too, so it is held by its rim (see below).
+  except the stack of napkins. The bowl is wider than the fingers open too, so it is held by its rim (see below).
 - `check_grips.py` lifts everything and holds it for 5 s, `--desk` moves things on full, lived-in desks, and `--flat`
   stands up books that lie flat. On full desks 53 of 60 moves worked. The other 7 were refused before
   anything was touched, 6 because of a neighbour and 1 because neither arm could carry the charger there. No wrong claims,
   nothing bumped. All 40 flat books were moved, but on an otherwise empty table.
-- **Lifting a flat book** (`flat.py`, `Mover._stand_up`): push it from behind until 7.5 cm sticks out over the front edge,
+- **Lifting a flat book, the old way, replaced on 2026-12-28** (see "Pens, and books without the edge"): push it from behind until 7.5 cm sticks out over the front edge,
   pinch that from the side with the hand level, swing it up over its far edge, let go, pick it up as usual.
 - The left arm leaves the book on its fore-edge, spine up. That is allowed (`Rest.either_edge`), and the hand works out
   the rest from how it holds the book.
@@ -201,7 +213,7 @@ Panda putting a black bowl on a plate: https://x.com/kuan_yiii/status/2137024210
 - **Turning a book upright** (`upright.py`): on one of 25 clear patches in front, pinch its far end with the hand level, swing it
   over its bottom end, then carry it hanging to the row. The patches in `layout.py` were calculated and kept only if they work for
   all four books. None at or right of the middle does. What hangs in the hand is planned from where the arm is, not from rest.
-- **The row has four places, 8.8 cm apart** so that the hand fits between. The second book usually skips one, so two books stand
+- **The row has places 8.8 cm apart** (four then, three since the rack was turned) so that the hand fits between. The second book usually skips one, so two books stand
   17.6 cm apart: a row with gaps.
 - **Measured:** one book from a random start, 24 of 24. Three books out at once in one tight arrangement, 5 of the 6 orders. That was
   0 of 6 until bringing a book to a clear patch could pass it across as well (`Mover._carry`). In the sixth, a short book was
@@ -282,6 +294,8 @@ Panda putting a black bowl on a plate: https://x.com/kuan_yiii/status/2137024210
 
 ### Crooked books at the edge of the table (2026-12-27)
 
+**Only history now:** books don't go to the edge any more. What it says about the agent still holds.
+
 - **Grading the agent found this, not the arm checks.** On starts 800 to 807 it got 8 of 16, because the textbook got stuck at the edge. It had
   nothing to do with the eyes. A push can leave a book 5 to 10 degrees crooked, and in line with it the hand hit the table's edge.
 - **The hand may come in straight,** since it pinches from above and below (`flat.pinch`). But then 3 of 150 books fell off the table.
@@ -294,9 +308,99 @@ Panda putting a black bowl on a plate: https://x.com/kuan_yiii/status/2137024210
   says so. Straightening it better while pushing is the thing to try next. Right in front of an arm's base it can't be pinched either.
 - **The agent after this:** 10 of 12 on new starts with the simulated arms (900 to 905; both misses are the textbook in start 903),
   10 of 10 on full desks (1000, 1001) and 16 of 16 with fake arms (1000 to 1007). Also used: 700 to 707 and 800 to 807. Next: `--first 1100`.
-- **Weakest now: the notebook, on full desks.** Asked to set up for studying, the agent never got it out of the rack to the middle (starts 800,
-  801, 1000, 1001). The left arm can't lay it in the centre, the iPad beside it is in the way, and it can't be passed across. The bowl is no
-  longer the reason. Such a desk takes up to 5 minutes, and the loose grading calls it right.
+- **The notebook never got out of the rack** on full desks (starts 800, 801, 1000, 1001). The reasons given then were wrong. It was the seeing
+  error: see "The turned rack" below. The loose grading had called those runs right.
+
+### The turned rack, the heavy textbook, one fork and one napkin (2026-12-28)
+
+- **Nothing could be taken out of the rack since step 7, and no check noticed.** The slots are 1.5 mm wider than what stands in them, on each
+  side, and things are seen 4 mm off. So the notebook seemed to be stuck in the wood, and no way out looked clear: 0 of 12 on a tidy desk, with the
+  rack turned or not. `check_grips.py` uses exact eyes, where it always worked. Now what is seen in the rack is lined up with its slot
+  (`Eyes._lined_up`), since the arms know where the furniture is. How far along the slot stays uncertain. 12 of 12 after that, and with two loose
+  things on the desk 11 of 11 where there was room to lay it down (13 refused, naming what was in the way).
+- **New since then: the notebook can get stuck in a hand,** because nothing goes back into the rack. It happened in 1 of 4 agent runs on full desks (start
+  1202, "I need to study") and in none of the 24 single moves, so why is not known. The agent asked the person to take it. Look at this first.
+- **Lesson:** a check with exact eyes says nothing about what the agent can do. Try new skills with `Eyes(env, OFF, TURNED)`.
+- **The rack** was turned 90 degrees and pushed back to the wall (`RACK`, `RACK_TURN`), at the owner's request. That cost the row on
+  `back_left` one place: it has three now. The clear patches in `layout.py` were calculated again for this.
+- **The textbook** got stuck because the arm acted on a seeing error made while the book still lay flat, and pushed crooked books with too little
+  table left. Now it looks again after the swing and after every push, and pushes aside or back first if needed (`flat.next_shove`).
+  Same 110 starts (100 to 209), three tries: 97 before, 110 after. New starts 400 to 459: 58 of 60, the other two refused before
+  touching, because the book lay right in front of an arm's base.
+- **Cutlery** is pulled straight up out of its cup, laid down like a book, and can be picked up again lying. What went wrong on the way:
+  - It crept 12 mm in the fingers. MuJoCo's soft contacts did that, and friction made no difference. `firm` in `shapes.py` fixed it.
+  - Opening the fingers all the way dropped it, and a spoon rolled over. Now they open by a crack and slide out (`A_CRACK`).
+  - Ways to lay it down were chosen without checking that the arm could get there from where it was (`_find_room(joints)`).
+  - After one piece is out the others lean up to 14 degrees, and two can be caught at once (`_caught_too`, by the gap of the fingers).
+- **A napkin** is slid off the stack with both fingertips until it sticks out over the front edge, pinched there and laid down
+  (`napkins.py`). Paper is given a friction of 0.4 and fingertips have 1.0. That difference is what leaves the others on the stack.
+- **The stack has to be low and near the front edge.** Set back, a napkin tips over the front of its own stack and falls off the table. Too
+  high, and the wrist hits it while the hand pinches a flat book further along. That made books fail that had worked before.
+- **The back left corner** is now at (-0.31, -0.62). Further back, the hand only gets there by dipping to 9 cm on the way.
+- **The agent on new starts:** 16 of 16 (fake, 1100 to 1107), 10 of 10 (fake, full desks, 1100 and 1101), 6 of 6 (simulated, 1100 to 1102), and 9 of 10
+  (simulated, full desks, 1200 and 1201). The miss: the textbook couldn't get into the row past the novel, maybe because the row is a place shorter.
+  Those were before the rack could be used. After it, "I need to study" on full desks (1200 to 1203): the notebook got in front of the person in 2 of 4,
+  and such a desk takes 5 to 9 minutes. Next: `--first 1300`.
+- **Step 7 again, starts 400 to 449:** 37 of 39 within three tries, 11 refused, 0 wrong claims, 0 bumped. Next: `--first 450`.
+- **Limits:** the napkins are stiff like card, not cloth, and crumpling can't happen. A napkin on the table can't be picked up again, can't be passed
+  across, and is too big for the bin. Cutlery can't go back into its cup. Each needs a spot of its own, and full desks seldom have one free.
+  The handles are 6 to 8 mm thick, thicker than most real ones.
+- `scripts/check_cutlery.py` measures both, with three loose things on the desk. On 24 new desks (220 to 243):
+  cutlery 19 of 22, napkins 21 of 21, 5 refused, 0 wrong claims, 0 bumped. It prints NOT OK, because cutlery is just under the 90% it asks for. Two
+  of the three misses were passed across and laid where the laptop kept the other arm away. Only laying it where the other arm can plan a grip
+  was tried, and didn't help (10 of 12 against 11 of 12). Also used: 0 to 13, 50 to 61 and 200 to 211. Next: `--first 250`.
+- **Two boxes that touch and are exactly parallel can crash MuJoCo 3.9.0** ("returned 9 contacts, expected at most 8"). It hit two napkins in the
+  stack, and the planner when it imagined the notebook lying on the textbook. It would have ended a live demo. `contacts.py` catches that one error,
+  tilts the shape by a hundred-thousandth of a radian and looks again. **Never call `mj_collision`, `mj_step1` or `mj_forward` directly** in
+  `src/`. The napkins also differ by 0.3 mm in size.
+
+### Pens, and books without the edge (2026-12-28)
+
+The owner asked for two things: that single small things such as forks and pens can be picked up, and that a book is lifted without being pushed to the end
+of the table.
+
+- **Books are tipped up by both arms** (`tilting.py`, `TiltUp`). Both hands make a fist and press on the sides of the book near the top of the page, with twice its
+  weight, and go up along a quarter circle. The bottom of the page stays on the table as a hinge. The book ends as it stands in the row, so the left arm takes
+  it by its top end from there. For any other spot it is first laid on its long edge in a clear patch.
+- **It needs room for a hand on both sides and for the book in front.** If that is missing, or the book lies where one arm can't reach, one hand first
+  slides it over the table (`Mover._places_to_stand_up` finds the nearest place where everything works). Never over the edge.
+- **What went wrong on the way:**
+  - The arms turned the book about a line that was 8 to 10 mm off, because they see it a few mm wrong. That lifted it off the table. Now they work
+    out from their own fists and the tilt of the book where the hinge really is, at 30 and 60 degrees, and aim 5 mm too low (`SINK`).
+  - It was let go of at 78 degrees and fell. Now it is straightened by looking, and laid down again if that fails. It is never dropped.
+  - A thin notebook (15 mm) slipped out when the hands leaned 50 degrees, because then only the corner of a fist touches it. `Tilt.slips` rules that
+    out. Pressing harder didn't help.
+  - **Pushed books used to jam now and then,** and the cause was guessed wrong before (see step 5: rising helped, but only by luck). A pushing hand gives way by
+    2 degrees, so the fingers face down and press the book onto the table: 60 N forwards gave 60 N down. Now the fingertips lean 8 degrees
+    forwards (`LEAN` in `flat.py`). In a comparison, 10 of 12 pushes went all the way at once. The other 2 had less of the
+    rise at the start, so that is kept too.
+  - A plan that only just works fails in reality. So the arc must work with the fists 8 mm off, and the way on with the book 5 mm off (`ENDS_UP_OFF`).
+- **Measured, one try each, eyes 4 mm and 2 degrees off, one book on a tidy desk:** 48 of 48 (starts 510 to 557), 9 mm off at most.
+  `check_grips.py --flat`, exact eyes: 40 of 40, the notebook included. Those 48 are from before the last changes to pushing. With the final code:
+  12 of 12 (560 to 571).
+- **The price: room.** On messy desks (three tries) 7 of 12 with three other loose things (60 to 71), and 6 of 12 with five (80 to 91). All 11 others were refused
+  before anything was touched, each naming one thing to move, which the agent can do. The old way got 12 of 13 on desks like that, because it needed
+  only one hand's room. With the final code and four loose things: 9 of 12 (100 to 111), 2 refused, and 1 pushed a little
+  and then refused. Used so far: 20 to 111 and 460 to 571.
+- **Pens and pencils are three things of their own now** (`pencil`, `blue_pen`, `red_pen`). They and the cutlery can be picked up again when they lie on the table.
+  Either flat side of a pen may be up.
+- **What went wrong with pens:**
+  - Opened by a fixed crack, the fingers jammed on a steep pen and dragged it 5 cm. The crack now depends on how steep it still is (`_crack`).
+  - The last pen in a cup leans up to 24 degrees and sits lower, so the fingertips would hit the rim. It is gripped higher now (`_above_rim`).
+  - The pencil cup stood too close to the wall for some turns of the hand. It is at x = -0.34 now.
+  - A* found no way out of the corner that it did find going in, so it now tries both ends (`Planner._around`). A pen or fork may tilt 40 degrees on the
+    way, instead of 20, because it weighs next to nothing.
+  - The passing place in the middle was so close to the laptop that the palm touched it. It is 4 cm further left. That was also why passed cutlery failed.
+- **Emptying the pencil cup, all three pens in any order:** 33 of the 35 pens tried got to their spot (12 cups), partly on the desks that were used to fix it.
+- **`check_cutlery.py`, three other loose things, 24 new desks** (260 to 283), three tries: forks, spoons and knives 42 of 42 (22 out of the cup, 20 from the table), pens 43 of 44, napkins 16 of 18.
+  12 more were refused before touching. It prints NOT OK for the napkins: one landed on the foot of something and leaned, and one was 20.5 mm off where 20 is
+  allowed, which the arms took for right. That is the first wrong claim at the usual seeing error. The one pen crept in the fingers and popped out. Next: `--first 284`.
+- **Other checks:** step 7 on starts 450 to 499: 36 of 38 within three tries, 12 refused, 0 wrong claims. Next: `--first 500`.
+- **The agent on new starts:** 16 of 16 (fake, 1300 to 1307), 5 of 5 (fake, full desk, 1300), 5 of 6 (simulated, 1300 to 1302) and 5 of 5 (simulated, full desk, 1310).
+  The miss was the grading and not the arms, most likely: `check_agent.py` read the end result through the arms' own slightly wrong eyes. Doing the same moves 12 more
+  times put the bottle in its place every time. Now it grades the real positions. With that: 8 of 8 (simulated, 1302 to 1305). Older simulated grades have the same flaw.
+  On the full desk it was told "no room because of the mug" and moved the mug first, and it put a pencil out for studying by itself. The notebook didn't
+  get out of the rack there. Next: `--first 1320`.
 
 ### Step 4: what was known before it started
 
@@ -343,8 +447,9 @@ books, tape measure, charger. The table stands flush against a wall.
 - **Books:** stack them, unstack them, and stand them side by side. Side by side is close to what the textbook
   does today. Stacking is harder: the fingers can't get under a book lying flat, so it probably needs the
   books to overhang a little, or a grip on the spine edge.
-- Take one pencil, pen, fork, spoon or knife out of its cup, or move the whole cup.
-- Take one napkin off the stack **by its corner** and **lay it down flat** (owner, 2026-12-25). Crumpled doesn't count.
+- Take one pencil or pen, fork, spoon or knife out of its cup: works since 2026-12-28, and so does moving the whole cup.
+- One napkin off the stack, laid down flat: works since 2026-12-28 with stiff napkins, pinched by an edge and not **by its corner**, as the owner
+  had asked (2026-12-25). Real cloth is still open, see below.
 - Turn on the lamp.
 - Measure something with the tape measure when asked. Idea: a sliding tape on a spring, one hand holding the
   case and the other pulling the tab, with the reading taken from the slide. It must be the tape's own reading,
@@ -444,18 +549,19 @@ processor. PyTorch and Stable-Baselines3 are **not installed yet**; add them whe
 
 ## Check that everything still works
 
-    uv run pytest                              # 287 tests, about 18 minutes; or in six parts, see below
+    uv run pytest                              # 355 tests, about 28 minutes; or in six parts, see below
     uv run python scripts/check_reach.py       # step 1, 15 s
     uv run python scripts/check_reach.py --desk # step 4, 20 s
     uv run python scripts/check_moves.py       # step 2, 30 s
     uv run python scripts/check_pick.py        # step 3, about a minute; add --tries 4 for a better answer
     uv run python scripts/check_pick.py --pass # objects passed across, three minutes
-    uv run python scripts/check_grips.py       # step 5, 30 s; also with --desk and --flat, a minute each
+    uv run python scripts/check_grips.py       # step 5, 30 s; also with --desk (a minute) and --flat (seven minutes, or --tries 1)
     uv run python scripts/check_agent.py       # step 6, a minute; also --sim and --full (both together: 6 minutes). Uses the owner's plan
     uv run python scripts/check_eyes.py        # step 7, two minutes; --off 8 --turned 4 for larger errors
+    uv run python scripts/check_cutlery.py     # step 8, two minutes: cutlery, pens and a napkin, one at a time
     uv run python scripts/check_containers.py  # several things in the tub and bin, a minute
 
-All tests in six parts at once, about 4 minutes, in Git Bash from the project folder (results in `outputs/tests/`, not in git):
+All tests in six parts at once, about 6 minutes, in Git Bash from the project folder (results in `outputs/tests/`, not in git):
 
     mkdir -p outputs/tests; P=.venv/Scripts/python.exe
     $P -m pytest --collect-only -q -p no:cacheprovider | grep "::" | tr -d '\r' > outputs/tests/ids.txt

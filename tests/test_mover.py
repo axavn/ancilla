@@ -242,24 +242,28 @@ def test_a_book_may_stand_on_either_long_edge():
     assert result.ok, result.reason
 
 
-@pytest.mark.parametrize(
-    ("thing", "askew", "reason"),
-    [("ipad", 0.0, "too thin to stand up"), ("textbook", 0.7, "turned 40 degrees")],
-)
-def test_some_flat_things_are_refused_before_anything_moves(thing, askew, reason):
-    mover = lying(thing, "table_left", askew)
-    before = mover.env.object_pose(thing)[0].copy()
-    result = mover.put(thing, "back_left")
-    assert not result.ok and reason in result.reason
-    assert np.allclose(mover.env.object_pose(thing)[0], before, atol=0.002)
+def test_something_too_thin_to_stand_is_refused_before_anything_moves():
+    mover = lying("ipad", "table_left", 0.0)
+    before = mover.env.object_pose("ipad")[0].copy()
+    result = mover.put("ipad", "back_left")
+    assert not result.ok and "too thin to stand up" in result.reason
+    assert np.allclose(mover.env.object_pose("ipad")[0], before, atol=0.002)
 
 
-def test_a_flat_book_is_not_pushed_into_something():
+def test_a_very_crooked_book_can_be_put_away():
+    """Turned 40 degrees. That was too much when books still had to be pushed over the edge."""
+    mover = lying("textbook", "table_left", 0.7)
+    result = mover.put("textbook", "back_left")
+    assert result.ok, result.reason
+
+
+def test_a_flat_book_with_something_right_beside_it_leaves_that_alone():
+    """It may move the book away from the can first, or refuse. It may not leave the book standing with no way on."""
     mover = new_mover(("textbook", "can"), can=None)
     mover.env.lay("textbook", (0.25, -0.22, 0.001), OBJECTS["textbook"].lies)
     mover.env.place("can", (0.43, -0.22, 0.001))
     result = mover.put("textbook", "back_left")
-    assert not result.ok and "can't be slid to the edge of the table because of the can" in result.reason
+    assert result.ok or mover._lying("textbook") and "because of the can" in result.reason, result.reason
     assert np.allclose(mover.env.object_pose("can")[0][:2], (0.43, -0.22), atol=0.002)
 
 
@@ -320,7 +324,8 @@ def test_textbook_does_not_fit_the_tub_or_the_bin(spot):
 
 def test_textbook_goes_in_beside_a_close_neighbour():
     """The can is 9 cm from the spot: inside the circle a book could sweep, but there is room to stand."""
-    mover = new_mover(("can", "textbook"), can=(-0.41, -0.35, 0.0))
+    x, y, _ = L.SPOTS["back_left"].position
+    mover = new_mover(("can", "textbook"), can=(x - 0.09, y, 0.0))
     mover.env.place("textbook", START, 0.4)
     before = mover.env.object_pose("can")[0].copy()
     result = mover.move("left", "textbook", "back_left")
@@ -330,7 +335,7 @@ def test_textbook_goes_in_beside_a_close_neighbour():
 
 def test_no_room_at_the_spot_is_found_before_picking_up():
     """There is something small in every place of the row."""
-    small = ("can", "mug", "pill_bottle", "candle")
+    small = ("can", "mug", "candle")
     mover = new_mover((*small, "textbook"), can=None)
     for thing, (x, y, z) in zip(small, L.release_points("back_left", upright=True), strict=True):
         mover.env.place(thing, (x, y, z))
@@ -502,10 +507,11 @@ def test_stop_keeps_hold_and_the_move_can_be_finished_later(mover):
 
 def test_can_moved_after_landing_is_not_called_a_success(mover):
     let_go = lambda: mover.env.object_pose("can")[0][0] < -0.3 and not mover.holding["left"]
-    beside = (-0.32, -0.47, 0.0)
+    x, y, _ = L.release_points("back_left", OBJECTS["can"].radius)[0]
+    beside = (x, y - 0.12, 0.0)
     result = mover.move("left", "can", "back_left", when(let_go, lambda: mover.env.place("can", beside)))
     assert not result.ok
-    assert "12.0 cm away from back_left" in result.reason
+    assert "cm away from back_left" in result.reason and result.error > ON_SPOT
 
 
 def test_fallen_can_is_refused(mover):

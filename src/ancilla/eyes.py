@@ -5,14 +5,23 @@ error, and that is why it can help to look again after something went wrong. Onl
 The arms know their own joints exactly, the furniture doesn't move, and touch is not a matter of seeing.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 import mujoco
 import numpy as np
 
+from . import layout as L
 from .objects import OBJECTS
 from .scene import Reads, TableScene
 
 LAPTOP = "laptop"
 OFF, TURNED = 0.004, 2.0  # the usual error: metres along x and along y, and degrees
+IN_RACK = ("ipad", "notebook")
+NEAR_SLOT, LIFTED = (
+    0.03,
+    0.02,
+)  # seen this close to its slot, and no higher than this, it can only be standing in it
 
 
 class Eyes(Reads):
@@ -26,6 +35,7 @@ class Eyes(Reads):
         if off or turned:  # the same desk gives the same errors again, unless another seed is asked for
             self._rng = np.random.default_rng(env.rng.integers(2**32) if seed is None else seed)
         self._seen, self._made_from = mujoco.MjData(env.model), None
+        self._imagined: mujoco.MjData | None = None
         self._errors: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self.look()
 
@@ -33,6 +43,8 @@ class Eyes(Reads):
     def data(self) -> mujoco.MjData:
         """The world as it looks from here."""
         real = self._env.data
+        if self._imagined is not None:
+            return self._imagined
         if not self._errors:
             return real
         if self._made_from is None or not np.array_equal(real.qpos, self._made_from):
@@ -46,6 +58,20 @@ class Eyes(Reads):
             mujoco.mj_kinematics(self.model, self._seen)
         return self._seen
 
+    @contextmanager
+    def imagine(self, name: str, position: np.ndarray, rotation: np.ndarray) -> Iterator[None]:
+        """See one thing somewhere else for a moment, to find out what could be done with it there."""
+        before, data, quat = self._imagined, mujoco.MjData(self.model), np.zeros(4)
+        data.qpos[:] = self.data.qpos
+        mujoco.mju_mat2Quat(quat, rotation.ravel())
+        data.joint(f"{name}_joint").qpos = [*(position + (0, 0, L.TABLE_HEIGHT)), *quat]
+        mujoco.mj_kinematics(self.model, data)
+        self._imagined = data
+        try:
+            yield
+        finally:
+            self._imagined = before
+
     def look(self, *things: str, but: tuple[str | None, ...] = ()) -> None:
         """Look at these things again, or at everything except what is in a hand."""
         if self._rng is None:
@@ -53,7 +79,23 @@ class Eyes(Reads):
         for name in things or (*self.object_names, LAPTOP):
             shift, turn = self._rng.normal(0, self.off, 2), self._rng.normal(0, self.turned)
             if name not in but:
-                self._mistake(name, np.array([*shift, 0.0]), turn)
+                self._mistake(name, *self._lined_up(name, np.array([*shift, 0.0]), turn))
+
+    def _lined_up(self, name: str, shift: np.ndarray, turn: float) -> tuple[np.ndarray, float]:
+        """What stands in the rack has to be in line with its slot, and the arms know exactly where the furniture is.
+
+        The slot is only 1.5 mm wider on each side. Seen 4 mm off, the notebook would seem to be stuck in the wood, and no
+        way out of there would look clear. How far along the slot it stands is still a matter of seeing.
+        """
+        if name not in IN_RACK:
+            return shift, turn
+        x, y, floor, facing = L.HOMES[name]
+        aside = self._env.middle(name)[:2] + shift[:2] - (x, y)
+        if np.hypot(*aside) > NEAR_SLOT or self._env.object_pose(name)[0][2] > floor + LIFTED:
+            return shift, turn
+        askew = self._env.object_turn(name) + turn - facing
+        across = np.array([np.cos(L.RACK_TURN), np.sin(L.RACK_TURN), 0.0])
+        return shift - (aside @ across[:2]) * across, turn - float(np.arctan2(np.sin(askew), np.cos(askew)))
 
     def _mistake(self, name: str, shift: np.ndarray, turn: float) -> None:
         """See something this far from where it is. From then on the error moves along with it, as if painted on."""

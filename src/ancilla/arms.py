@@ -20,6 +20,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 
 from . import layout as L
+from .contacts import carefully
 from .eyes import Eyes
 from .paths import Legs, NoPath, Planner
 from .reach import ArmSolver, arm_joints
@@ -109,7 +110,7 @@ class Arms:
 
     def __init__(self, env: TableScene, eyes: Eyes | None = None):
         self.model, self.data = env.mj
-        mujoco.mj_forward(self.model, self.data)
+        carefully(mujoco.mj_forward, self.model, self.data)
         self.eyes = eyes or Eyes(env)  # plans are made from what these see, not from where things really are
         self.reached_for = 0  # how many times a hand has set off for an object
         self.arms = {name: _Arm(self.model, self.data, name) for name in L.ARMS}
@@ -231,14 +232,23 @@ class Arms:
                 reason = f"at {goal}" if ok else f"ended {error * 100:.1f} cm away from {goal}"
                 return Result(ok, reason, error, seconds)
 
-    def grip(self, name: str, shut: bool, on_tick: Callable[[], None] | None = None) -> Result:
-        """Close or open the fingers and wait until they stop moving."""
+    def grip(
+        self,
+        name: str,
+        shut: bool,
+        on_tick: Callable[[], None] | None = None,
+        apart: float = FINGERS_OPEN,
+    ) -> Result:
+        """Close or open the fingers and wait until they stop moving.
+
+        `apart` is how far each of them opens. Normally that is as far as they can.
+        """
         arm, began, stops = self.arms[name], self.data.time, self._stops
         if self.stopped:
             return Result(False, "stopped: the arms are frozen until someone resumes them")
         if not shut:
             arm.load = None
-        self.data.ctrl[arm.finger_motor] = FINGERS_SHUT if shut else FINGERS_OPEN
+        self.data.ctrl[arm.finger_motor] = FINGERS_SHUT if shut else apart
         still_for = 0
         while still_for < 3 and self.data.time - began < GRIP_TIME:
             self.tick()
@@ -262,8 +272,21 @@ class Arms:
         weight = 0.0 if thing is None else -self.model.opt.gravity[2] * self.model.body(thing).mass[0]
         self.arms[name].pushing = 0.9 * weight * np.asarray(direction, float)
 
+    def press(self, name: str, newtons: float) -> None:
+        """Push straight down this hard from now on. 0 stops that."""
+        self.arms[name].pushing = np.array([0.0, 0.0, -newtons])
+
     def pinching(self, name: str) -> set[str]:
         """Names of the loose objects that both fingers are touching right now."""
+        one, other = self._fingers_on(name)
+        return one & other
+
+    def fingering(self, name: str) -> set[str]:
+        """Names of the loose objects that at least one finger is touching right now."""
+        one, other = self._fingers_on(name)
+        return one | other
+
+    def _fingers_on(self, name: str) -> list[set[str]]:
         arm, touched = self.arms[name], [set(), set()]
         for contact in self.data.contact[: self.data.ncon]:
             pair = int(contact.geom1), int(contact.geom2)
@@ -271,7 +294,7 @@ class Arms:
                 for finger, body in enumerate(arm.finger_bodies):
                     if arm.solver.owner[geom] == body and arm.solver.loose[other]:
                         touched[finger].add(str(arm.solver.owner[other]))
-        return touched[0] & touched[1]
+        return touched
 
     def start(self, name: str, legs: Legs) -> None:
         """Begin following some legs without waiting for them to finish."""
@@ -306,7 +329,7 @@ class Arms:
         """Let 20 ms pass."""
         for _ in range(STEPS_PER_TICK):
             self._obey_stop()  # checked before every single physics step
-            mujoco.mj_step1(self.model, self.data)
+            carefully(mujoco.mj_step1, self.model, self.data)
             mujoco.mj_fullM(self.model, self._mass, self.data.qM)
             for arm in self.arms.values():
                 self._drive(arm)
