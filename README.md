@@ -172,6 +172,9 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   out the textbook first, which left no room to turn two other books upright. They stayed loose, and it said so.
 - **With pens and the new way of lifting books:** 21 of 21 with fake arms, 8 of 8 with the simulated ones, graded by the real positions.
   All simulated grades before that went by what the arms themselves saw, which is off by a few millimetres: 5 of 6, and 5 of 5 on one full desk.
+- **After the camera could be put at the back right:** 16 of 16 with fake arms, 5 of 6 with the simulated ones, and 10 of 10 on full desks. In the miss, the
+  textbook and the bowl were in each other's way.
+- **A book that was put away first used to shut the notebook in the rack.** Not any more: two books and then the notebook worked 8 of 8 times. Three books only fit if the tallest comes last.
 - The agent has moved the laptop in only two graded runs. Often there is no room for it.
 - One book from a random start reached the row 24 of 24 times. With three out at once in a tight arrangement, 5 of 6 orders worked;
   in the sixth the last book found no room beside two taller ones.

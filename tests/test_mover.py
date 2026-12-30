@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from ancilla import layout as L
+from ancilla.eyes import OFF, TURNED, Eyes
 from ancilla.mover import ON_SPOT, Mover
 from ancilla.objects import OBJECTS, rest_at
 from ancilla.paths import NoPath
@@ -159,6 +160,19 @@ def test_books_stand_side_by_side_shortest_first():
         mover.env.place(book, (0.34, y, 0.0), np.pi / 2)
     for book in books:
         result = mover.put(book, "back_left")
+        assert result.ok, result.reason
+    assert all(stands_in_the_row(mover, book) for book in books)
+
+
+@pytest.mark.parametrize("books", [("textbook",), ("textbook", "novel")])
+def test_the_notebook_can_still_be_taken_out_beside_the_books(books):
+    """The first book used to be put right beside the rack, and then no hand could get between the two."""
+    env = TableScene(objects=(*books, "notebook", "ipad"), seed=0)
+    for book, (x, y) in zip(books, ((0.30, -0.20), (0.36, 0.25)), strict=False):
+        env.place(book, (x, y, 0.0), np.pi / 2)
+    mover = Mover(env, Eyes(env, OFF, TURNED, seed=1), 3)
+    for thing, spot in (*((book, "back_left") for book in books), ("notebook", "table_left")):
+        result = mover.put(thing, spot)
         assert result.ok, result.reason
     assert all(stands_in_the_row(mover, book) for book in books)
 
@@ -337,8 +351,9 @@ def test_no_room_at_the_spot_is_found_before_picking_up():
     """There is something small in every place of the row."""
     small = ("can", "mug", "candle")
     mover = new_mover((*small, "textbook"), can=None)
-    for thing, (x, y, z) in zip(small, L.release_points("back_left", upright=True), strict=True):
-        mover.env.place(thing, (x, y, z))
+    x, middle, z = L.PLACES["back_left"].position
+    for thing, aside in zip(small, L.PLACES["back_left"].row, strict=True):
+        mover.env.place(thing, (x, middle + aside, z))
     mover.env.place("textbook", START, 0.4)
     result = mover.move("left", "textbook", "back_left")
     assert not result.ok
@@ -422,6 +437,36 @@ def test_blames_the_object_beside_the_spot_and_not_the_far_arm():
     mover.env.place("textbook", (x + 0.055, y, 0.0), np.pi / 2)
     result = mover.put("can", "table_left")
     assert result.reason == "the left arm can't get to table_left because of the textbook"
+
+
+@pytest.mark.parametrize("y", [-0.20, 0.24])
+def test_a_camera_takes_the_middle_where_neither_half_of_a_spot_has_room_for_the_hand(y):
+    """It has to face the user, so the hand opens towards the wall. It hits that at the back, and the laptop in front."""
+    mover = new_mover(("camera",), can=None)
+    mover.env.place("camera", (0.30, y, 0.0), 0.6)
+    result = mover.put("camera", "back_right")
+    assert result.ok, result.reason
+    assert mover._check("camera", "back_right").ok
+
+
+def test_names_what_is_in_the_way_at_the_second_place_if_the_first_is_out_of_reach():
+    """The hand can't get to the back half of the spot anyhow, but the can in the other half could be moved."""
+    mover = new_mover(("can", "camera"), can=(*L.release_points("back_right", 0.04)[1][:2], 0.0))
+    mover.env.place("camera", (0.30, 0.24, 0.0), 0.6)
+    result = mover.put("camera", "back_right")
+    assert not result.ok
+    assert "because of the can" in result.reason
+
+
+def test_blames_the_book_beside_the_rack_and_not_how_far_the_arms_reach():
+    """The notebook can't be taken out past the book. The other arm couldn't put it there, but that isn't the point."""
+    mover = new_mover(("notebook", "cookbook"), can=None)
+    mover.env.lay(
+        "cookbook", max(L.row_places("back_left"), key=lambda at: at[1]), OBJECTS["cookbook"].upright
+    )
+    result = mover.put("notebook", "table_centre")
+    assert not result.ok
+    assert "because of the cookbook" in result.reason
 
 
 def test_a_stopped_pass_can_be_finished_later():

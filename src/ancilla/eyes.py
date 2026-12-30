@@ -81,18 +81,24 @@ class Eyes(Reads):
             if name not in but:
                 self._mistake(name, *self._lined_up(name, np.array([*shift, 0.0]), turn))
 
+    def in_rack(self, name: str, shift=(0.0, 0.0)) -> bool:
+        """Does it stand in its slot in the rack, if it is seen this far from where it is?"""
+        if name not in IN_RACK:
+            return False
+        x, y, floor, _ = L.HOMES[name]
+        aside = self._env.middle(name)[:2] + shift - (x, y)
+        return bool(np.hypot(*aside) <= NEAR_SLOT and self._env.object_pose(name)[0][2] <= floor + LIFTED)
+
     def _lined_up(self, name: str, shift: np.ndarray, turn: float) -> tuple[np.ndarray, float]:
         """What stands in the rack has to be in line with its slot, and the arms know exactly where the furniture is.
 
         The slot is only 1.5 mm wider on each side. Seen 4 mm off, the notebook would seem to be stuck in the wood, and no
         way out of there would look clear. How far along the slot it stands is still a matter of seeing.
         """
-        if name not in IN_RACK:
+        if not self.in_rack(name, shift[:2]):
             return shift, turn
-        x, y, floor, facing = L.HOMES[name]
+        x, y, _, facing = L.HOMES[name]
         aside = self._env.middle(name)[:2] + shift[:2] - (x, y)
-        if np.hypot(*aside) > NEAR_SLOT or self._env.object_pose(name)[0][2] > floor + LIFTED:
-            return shift, turn
         askew = self._env.object_turn(name) + turn - facing
         across = np.array([np.cos(L.RACK_TURN), np.sin(L.RACK_TURN), 0.0])
         return shift - (aside @ across[:2]) * across, turn - float(np.arctan2(np.sin(askew), np.cos(askew)))

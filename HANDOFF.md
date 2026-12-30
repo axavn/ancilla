@@ -3,16 +3,16 @@
 Read this first when picking the project up in a new session. It holds what the code and README don't:
 the goal, the decisions already made, the plan, and the traps. Update it at the end of every step.
 
-**Last updated:** 2026-12-28, after the first hard skills of step 8: single forks, pens and napkins, and books
-that are stood up right on the table by both arms.
+**Last updated:** 2026-12-29, after the first hard skills of step 8 (single forks, pens and napkins, and books that are
+stood up right on the table by both arms), and after fixing the camera that never got to the back right.
 
-## Where things stand (2026-12-28)
+## Where things stand (2026-12-29)
 
 - **Everything up to and including step 7 is committed and pushed** on the branch `books-and-laptop`. It is not merged into `main`,
   which still ends at step 6.
-- **The first part of step 8 is committed there too, but not pushed:** the turned rack, single forks, napkins and pens, and the new way of
+- **The first part of step 8 and the camera and notebook fixes are committed there too, but not pushed:** the turned rack, single forks, napkins and pens, and the new way of
   standing books up (see "The turned rack" and "Pens, and books without the edge").
-- **The next hard skill has not been chosen.** What is left of step 8 is in the table under "Plan" and in "The work table".
+- **The next hard skill has not been chosen.** Claude suggests doing the final evaluation (step 10) before another one. What is left of step 8 is in the table under "Plan" and in "The work table".
 - **The owner is trying the demo themselves:** `uv run python scripts/ask.py`, with `--seed 3` for another desk. If they report something
   odd, ask for the seed and what they typed. The errors in what the arms see are the same for the same seed, but the agent may choose differently.
 - **Set aside by the owner (2026-12-28):** cloth napkins with NeDO, and training on small objects. They said not to worry about it for now, so don't
@@ -21,7 +21,7 @@ that are stood up right on the table by both arms.
   - Which hard skill gets RL? Claude suggests the charger.
   - Where does a half-full mug go at dinner? See "What step 6 settled".
   - A smaller chip bag and a 13 cm bowl, so that they fit in the bin and the tub? See "What step 5 settled".
-- **Known weak spots, worst first:** the notebook once got stuck in a hand, a full desk takes the agent 5 to 9 minutes, a full desk seldom has a free spot for a napkin or fork, a flat book on a full desk often needs something moved first, a full desk can leave no room to lay the notebook or iPad flat, and a book takes 15 to 60 seconds of planning.
+- **Known weak spots, worst first:** the notebook once got stuck in a hand, and so did a pencil, a full desk takes the agent 5 to 9 minutes, a full desk seldom has a free spot for a napkin or fork, a flat book on a full desk often needs something moved first, a full desk can leave no room to lay the notebook or iPad flat, and a book takes 15 to 60 seconds of planning.
 - The owner also wants more objects on the desk later (see step 11).
 
 ## The goal
@@ -402,6 +402,31 @@ of the table.
   On the full desk it was told "no room because of the mug" and moved the mug first, and it put a pencil out for studying by itself. The notebook didn't
   get out of the rack there. Next: `--first 1320`.
 
+### The camera, and wrong reasons (2026-12-29)
+
+Found while filming the demo: in 4 of 5 runs the agent sent the camera to `back_right`, and was told that the arm couldn't reach it.
+
+- **It could reach.** That spot has two places, one behind the other. The camera has to face the user, so the hand opens towards the wall and is
+  20 cm wide that way: at the back place it hits the wall, and at the front one the laptop's screen. The middle has room, and
+  the planner never tried it. Now it does, after the two others (`L.places_on`).
+- **Measured, same 16 messy desks, usual seeing error, three tries** (starts from 600, those with a camera): to `back_right` 0 of 4 before and 4 of 4 after, to the
+  other three back spots 12 of 12 both times. Of all 144 combinations of 12 small things, 6 spots and 2 starting sides, planned only, those with the camera to
+  `back_right` were the only 2 that failed. All 144 work now.
+- **The arm gave the wrong reason,** because it kept the first one it found: "can't reach" for one place, when something that can be moved was in the way at
+  the other. The agent can't act on that. Now a reason that names something wins (`_more_use`), also when a thing would have to be passed across.
+- **The notebook could no longer leave the rack once a book was put away. Fixed the same day.** The first book went to the place in the row right beside
+  the rack, and then no hand fits between them: 0 of 12, against 24 of 24 with a book anywhere else in the row. Now (`L.row_places`) the first of
+  one or two books goes half a step right of the middle and the second to the far left, so that the notebook **and** the back left corner stay free.
+  With three books on the desk they are packed from the left. Two books and then the notebook, with real moves: 8 of 8.
+  Three books fit in 2 of 6 orders of arrival with the row to themselves, exactly the same ones as with the old order. The tallest has to come last.
+- **Seen once, not explained:** in "I need to study" on desk 5 the agent moved the pencil cup beside the eraser, and the hand then couldn't get away with the pencil because
+  of a blue pen. Doing nearly the same moves again without the agent didn't repeat it, with the old code or the new.
+- **All checks on starts that nothing was tuned on:** step 7 (500 to 549) 36 of 37 within three tries, 13 refused, no wrong claims. `check_cutlery.py` (284 to 291) 39 of 39, 1 refused, and
+  it prints OK. That is only 7 napkins, so it doesn't undo the 16 of 18. The agent: 16 of 16 (fake, 1320 to 1327), 5 of 6 (simulated, 1320 to 1322) and 10 of 10 (simulated, full desks,
+  1320 and 1321). The miss: the textbook and the bowl were in each other's way at dinner in 1322. Its moves go the same way with the old code.
+  With the final code: step 7 (550 to 599) 35 of 36 within three tries, 14 refused, no wrong claims. Next: agent `--first 1330`, eyes `--first 600`, cutlery `--first 292`.
+- `outputs/demo.mp4` is the demo film, made with `ask.py --save` on desks 3, 3 and 4 **before** this fix.
+
 ### Step 4: what was known before it started
 
 - **What to find out:** does everything fit, with room for a hand, and can an arm still reach it all? If not, change
@@ -549,7 +574,7 @@ processor. PyTorch and Stable-Baselines3 are **not installed yet**; add them whe
 
 ## Check that everything still works
 
-    uv run pytest                              # 355 tests, about 28 minutes; or in six parts, see below
+    uv run pytest                              # 361 tests, about 32 minutes; or in six parts, see below
     uv run python scripts/check_reach.py       # step 1, 15 s
     uv run python scripts/check_reach.py --desk # step 4, 20 s
     uv run python scripts/check_moves.py       # step 2, 30 s

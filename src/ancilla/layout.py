@@ -141,6 +141,7 @@ class Spot:
     book: tuple[float, float] = (0.0, 0.0)
     # Where books stand upright side by side: how far to the right of the middle each place is, filled in this order.
     row: tuple[float, ...] = ()
+    row_of_two: tuple[float, ...] = ()  # and with no more than two books, these come first
     # For turning a book upright: which way its bottom end has to point, in degrees anticlockwise from the user.
     turn: float | None = None
 
@@ -155,6 +156,7 @@ SMALL = 0.066  # objects that fit inside a circle of this radius can share a spo
 
 # Books in the row are this far apart, middle to middle. An open finger reaches 6.7 cm out from the middle of the book it
 # is letting go of, and the thickest book is 3.8 cm, so this leaves 2 mm beside the thickest neighbour.
+# For half of the pairs of books that is still too tight a fit, and then the second goes half a step further.
 ROW_STEP = 0.088
 
 SPOTS: dict[str, Spot] = {
@@ -198,7 +200,10 @@ SPOTS: dict[str, Spot] = {
             "put away at the back, on the left",
             BACK,
             put_away=True,
-            row=(ROW_STEP, 0.0, -ROW_STEP),
+            # The first book used to stand right beside the rack, and then no hand could get the notebook out any more.
+            # Two books leave room for that, and the first one also leaves the corner free. Three have to stand closer.
+            row=(-ROW_STEP, 0.0, ROW_STEP),
+            row_of_two=(ROW_STEP / 2, -ROW_STEP),
         ),
         Spot(
             "back_right",
@@ -277,7 +282,7 @@ def release_points(
     """
     x, y, z = PLACES[spot].position
     if upright and PLACES[spot].row:
-        return [(x, y + aside, z) for aside in PLACES[spot].row]
+        return row_places(spot)
     if lying:
         dx, dy = PLACES[spot].book
         return [
@@ -290,6 +295,26 @@ def release_points(
         return [(x, y, z)]
     dx, dy = TUB_SIZE[0] / 4 - 0.004, TUB_SIZE[1] / 4 - 0.004  # the walls are 8 mm thick
     return [(x + i * dx, y + j * dy, z) for i, j in ((-1, -1), (1, 1), (-1, 1), (1, -1))]
+
+
+def row_places(spot: str, books: int = 1) -> list[tuple[float, float, float]]:
+    """Everywhere a book can stand in the row, best first if there are this many books on the desk."""
+    (x, y, z), place = PLACES[spot].position, PLACES[spot]
+    asides = (*place.row_of_two, *place.row)
+    if books > len(place.row_of_two):
+        asides = (*sorted({*place.row[:-1], *place.row_of_two}), place.row[-1])
+    return [(x, y + aside, z) for aside in dict.fromkeys(asides)]
+
+
+def places_on(spot: str, radius: float = 0.0, lying: bool = False) -> list[tuple[float, float, float]]:
+    """The release points, and then the middle of a spot for two: with nothing beside it, a small thing may have it all.
+
+    At the back, the places are one behind the other. A hand that opens towards the wall is too wide for either: it
+    would hit the wall at one, and the laptop's screen at the other.
+    """
+    points = release_points(spot, radius, lying)
+    middle = PLACES[spot].position
+    return points if lying or not PLACES[spot].pair or middle in points else [*points, middle]
 
 
 def off_by(spot: str, position, radius: float = 0.0, lying: bool = False, upright: bool = False) -> float:

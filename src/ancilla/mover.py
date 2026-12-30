@@ -98,6 +98,11 @@ class Halfway:
     )
 
 
+def _more_use(problem: NoPath | None, another: NoPath) -> NoPath:
+    """The reason that is more use to know: the first one, or the first that names something that can be moved."""
+    return another if problem is None or another.blockers and not problem.blockers else problem
+
+
 class Mover:
     def __init__(self, env: TableScene, eyes: Eyes | None = None, tries: int = 1):
         """`tries` is how often to go for something before giving up. Each time begins with a new look."""
@@ -275,10 +280,10 @@ class Mover:
                 if no_way_in[-1] is None:  # one is enough
                     break
             if no_way_in[-1]:
-                if (
-                    taker in L.PLACES[spot].arms
-                ):  # the arm meant for this spot knows best what is wrong with it
-                    problem = Result(False, no_way_in[-1])
+                named = [reason for reason in no_way_in if BLOCKED in reason]
+                # The arm meant for this spot knows best what is wrong with it, unless something that can be moved is to blame.
+                if taker in L.PLACES[spot].arms and (named or BLOCKED not in problem.reason):
+                    problem = Result(False, (named or no_way_in)[-1])
                 continue
             for middle in L.PASSING:
                 if self._refused(giver, thing, middle, on_tick) is None:
@@ -525,15 +530,15 @@ class Mover:
             )  # the centre has a place for each arm
             return -min((np.hypot(*(position - point)[:2]) for position in inside), default=0.0), aside
 
-        problem = None
+        problem, explained = None, set()
         rest = rest_at(thing, spot)
         lying = lies_there(thing, spot)
-        for point in sorted(L.release_points(spot, OBJECTS[thing].radius, lying), key=crowding):
+        for point in sorted(L.places_on(spot, OBJECTS[thing].radius, lying), key=crowding):
             if lying:
                 goals, in_the_way = self._laid_down(arm, thing, rest, point)
                 if in_the_way:
                     reason = f"there is no room to lay the {thing} flat on {spot} because of the "
-                    problem = problem or NoPath(reason + " and the ".join(in_the_way), in_the_way)
+                    problem = _more_use(problem, NoPath(reason + " and the ".join(in_the_way), in_the_way))
             else:
                 goals = self._set_down(arm, thing, rest, point)
             for goal in goals:
@@ -546,13 +551,15 @@ class Mover:
                         goal.closing,
                         goal.closing is not None,
                         goal.tip,
-                        explain=problem is None,
+                        # Once for each place: something that can be moved may be in the way at only one of them.
+                        explain=not (problem and problem.blockers) and point not in explained,
                     )
                     if joints is not None:
                         self._carry_to(self.arms.arms[arm].planner, joints, spot, goal)
                     return goal
                 except NoPath as no_way:
-                    problem = problem or no_way
+                    problem = _more_use(problem, no_way)
+                    explained.add(point)
         if inside and problem and problem.blockers:
             raise NoPath(f"there is no room left in the {spot} for the {thing}", problem.blockers)
         raise problem or NoPath(f"the {thing} lies face down, and I can't turn it over")
@@ -985,7 +992,8 @@ class Mover:
     def _room_in_row(self, arm: str, thing: str, spot: str, joints: np.ndarray) -> Goal:
         """Where in the row the book can go that hangs, or is imagined to hang, from the arm in this pose."""
         planner, problem = self.arms.arms[arm].planner, None
-        for point in L.release_points(spot, upright=True):
+        books = [name for name in self.eyes.object_names if is_book(name) and not self.eyes.in_rack(name)]
+        for point in L.row_places(spot, len(books)):
             for goal in self._hang_goals(arm, thing, spot, point):
                 try:
                     travel = self._travel_height(goal)
