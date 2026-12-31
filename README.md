@@ -3,11 +3,11 @@
 Two simulated Panda arms organize a table from plain-English instructions. A language model picks
 which object goes to which named spot. Ordinary code moves the arms.
 
-**Status:** steps 1 to 7 of 10 are done. Say "I need to study", and Claude looks at the desk and decides what goes where. The
-arms do it, one at a time: they pass things across if they have to, set them down facing the right way, lay books flat to
+**Status:** steps 1 to 7 of 10 are done, and most of 8 and 9. Say "I need to study", and Claude looks at the desk and decides what goes where. The
+arms do it, both at once where they can: they keep out of each other's way, pass things across if they have to, set them down facing the right way, lay books flat to
 be read, stand them upright in a row when they are put away, and check that it worked. The laptop is carried by both arms, and the bowl by its rim.
 The arms see everything slightly wrong, as a real robot would. When a grab fails they look again and retry, and if that doesn't help
-the agent is told why and tries something else. They can also take one fork, spoon, knife, pen or pencil out of its cup, pick it up again from the table, and take one napkin off the stack.
+the agent is told why and tries something else. They can also take one fork, spoon, knife, pen or pencil out of its cup, and pick it up again from the table. The left arm can turn the desk lamp on and off, though the agent can't ask for that yet.
 A book that lies flat is tipped up by both arms together, without going over the edge of the table.
 
 The plan, decisions and next steps are in [HANDOFF.md](HANDOFF.md).
@@ -43,7 +43,8 @@ Install [uv](https://docs.astral.sh/uv/), then run these in this folder:
     uv run python scripts/check_agent.py           # step 6: grades the agent, with fake arms (a minute)
     uv run python scripts/check_agent.py --sim     # step 6: the same, with the simulated arms (two minutes)
     uv run python scripts/check_eyes.py            # step 7: does looking again help when it sees things slightly wrong? (two minutes)
-    uv run python scripts/check_cutlery.py         # cutlery, pens and napkins, one at a time (a minute)
+    uv run python scripts/check_cutlery.py         # cutlery and pens, one at a time (a minute)
+    uv run python scripts/check_together.py        # step 9: both arms at once: do they stay apart, and is it faster? (four minutes)
     uv run python scripts/check_setup.py agent     # asks Claude one question through your Claude plan
     uv run pytest
 
@@ -59,7 +60,7 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
 | `src/ancilla/objects.py` | Everything the arms may one day pick up: size, weight, looks, and how it should sit |
 | `src/ancilla/grips.py` | Works out how to hold an object from its shape |
 | `src/ancilla/flat.py` | Plans how to stand up a book that lies flat |
-| `src/ancilla/napkins.py` | Plans how to slide one napkin off the stack |
+| `src/ancilla/lamp.py` | Turns the desk lamp on and off by pressing its button |
 | `src/ancilla/upright.py` | Plans how to turn a book upright for the row, and back |
 | `src/ancilla/both_hands.py` | Carries the open laptop with both arms |
 | `src/ancilla/furniture.py` | How the laptop, the lamp and the rack are built |
@@ -68,6 +69,8 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
 | `src/ancilla/paths.py` | Plans the way there: lift, the shortest clear way across (A*), come straight down |
 | `src/ancilla/contacts.py` | Keeps the simulator from stopping when two boxes touch exactly parallel |
 | `src/ancilla/arms.py` | Drives the motors along the plan, notices when an arm is blocked, and handles Stop |
+| `src/ancilla/traffic.py` | Keeps the arms apart when both are at work: works out the space a movement sweeps through, and who may go |
+| `src/ancilla/together.py` | Deals out a list of moves: whichever arm is free gets the next one it can do |
 | `src/ancilla/eyes.py` | What the arms see: where everything is, but slightly wrong |
 | `src/ancilla/mover.py` | Picks an object up, puts it down, checks each stage, and explains failures in plain words |
 | `src/ancilla/desk.py` | What the agent can see and do, facts about each object, and fake arms to try it with |
@@ -102,6 +105,7 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
 - **Pens and cutlery stick out of their cups by 2.3 cm at most.** The palm is 3.6 cm above the grip point, so
   longer ones would stop the hand from taking the whole cup.
 - **The lamp's switch is on its cord.** The lamp hangs over its own base, where no hand fits.
+- **The lamp is judged by its light.** A real button goes down 3 mm under the closed fingertips, and that switches the light. If it doesn't, the push has failed.
 - **Everything with a home starts there, and seven of the other sixteen things are scattered about.** All of them at once would leave no
   room for a hand. The lamp stays put, and the laptop only moves when both arms carry it.
 - **The back and side spots hold two small things each,** 15 cm apart, or one big one.
@@ -133,8 +137,6 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   hit the object. Held above its middle, it also hangs steadily.
 - **Grips come from the shape.** Rays from both sides show what the two fingertips would touch. The can works from any
   side, the mug is gripped away from its handle, and books across their thickness, without anyone writing that down.
-- **A napkin is slid off its stack before it is picked up.** The fingers can't get under it. Both fingertips press on the top one and
-  slide it over the edge of the table, and the hand pinches what sticks out. Only napkins go over the edge like that. Paper is smoother than a fingertip, so the ones below stay.
 - **A fork is pulled straight up out of its cup, then laid down by tipping it over its end,** like a book. It is let go of by
   opening the fingers only a crack. Opened all the way they dropped it, and a spoon rolled over.
 - **The bowl is held by its rim,** one finger inside. It droops about 10 degrees until its wall lies flat against the fingertips, and the
@@ -148,7 +150,13 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   did both fingers catch the object, is it still in the hand, is it within 2 cm of the spot, the right way up and facing the right way?
 - **Nothing is picked up until the spot is known to be free and reachable.**
 - **Stop never opens the fingers,** so whatever is being carried stays held.
-- **Arms take turns.** Before one moves an object, the other goes back to rest.
+- **Both arms work at once, and the first to claim a space has it.** Before an arm starts a move, the space that all of it sweeps
+  through is worked out, elbows and load included. It only starts if that is clear of everything the other arm still has to do, or
+  else takes another job or waits. "Stay out of the middle if somebody is there" was the first idea, but elbows also meet elsewhere.
+- **If the other arm stands still, there is no point in waiting for it.** Then the way is planned around it where it stands.
+- **The agent hands over its whole list at once,** and ordinary code gives each arm its next job. Asking the language model after every
+  move would leave an arm standing still for seconds each time.
+- **Some moves still need the whole table:** flat books, the row and the laptop. The other arm then goes back to rest.
 - **The agent has two tools, look and move, and nothing else.** It can't read files, so it can't see the right answers,
   which are only in `check_agent.py`. It names an object and a spot, never a position. The start of every conversation
   checks that it was given no other tool.
@@ -174,6 +182,8 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   All simulated grades before that went by what the arms themselves saw, which is off by a few millimetres: 5 of 6, and 5 of 5 on one full desk.
 - **After the camera could be put at the back right:** 16 of 16 with fake arms, 5 of 6 with the simulated ones, and 10 of 10 on full desks. In the miss, the
   textbook and the bowl were in each other's way.
+- **Both arms at once** take about a fifth less time than taking turns, measured on 18 messy desks with the same lists: 2320 s instead of 2871. The arms never touched.
+  It is no faster on the clock, because the simulation stands still while an arm plans, and that takes about as long as the moving.
 - **A book that was put away first used to shut the notebook in the rack.** Not any more: two books and then the notebook worked 8 of 8 times. Three books only fit if the tallest comes last.
 - The agent has moved the laptop in only two graded runs. Often there is no room for it.
 - One book from a random start reached the row 24 of 24 times. With three out at once in a tight arrangement, 5 of 6 orders worked;
@@ -204,12 +214,12 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   anything was touched, because there was no room. One pen popped out of the fingers on the way. One napkin landed leaning on something. One was 20.5 mm
   off, and the arms called that right, where 20 is allowed. A full desk seldom has a free spot for any of them.
 - Emptying the pencil cup one by one, in any order: 33 of 35 pens. The last one leans a lot, and sometimes the hand can't get around it.
-- The napkins are stiff like card, so they can't crumple or drape as real ones do. A napkin that lies on the table can't be picked up again, and it
-  can't be passed to the other arm. Cutlery can't be put back into its cup. Each needs a spot of its own.
+- **The napkins were taken out on 2026-12-30** (owner). They were stiff like card, and the numbers for napkins in this list are from before that. Cutlery can't be put back
+  into its cup, and each piece needs a spot of its own.
 - Step 4 asked whether a hand can come straight down on every object, not whether it can hold it. On 24 random
   desks it could for 300 of 312 objects. The other 12 stood too close to a loose neighbour, and
   nothing was out of reach for any other reason.
-- The weights of the new objects are typical values, not measured ones. The chip bag and napkins are stiff, the charger has no cable or socket yet, and the lamp doesn't light up.
+- The weights of the new objects are typical values, not measured ones. The chip bag is stiff, and the charger has no cable or socket yet.
 - All 20 things with a grip were held up for 5 seconds without slipping by more than a millimetre. On full, lived-in desks
   18 of 21 moves worked. Two were refused before anything was touched, and one book was stood up first and then refused. That is one try for each object, so not
   enough to say how reliable any single one is. (An earlier version, with three tries each: 53 of 60, 7 refused.)

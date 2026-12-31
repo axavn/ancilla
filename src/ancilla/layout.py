@@ -35,6 +35,8 @@ LAPTOP_SIZE = (0.215, 0.304, 0.011)  # depth, width, thickness when shut: a 13-i
 SCREEN_TILT = radians(20)  # how far the open screen leans back from upright
 LAMP = (-0.40, -0.80)
 LAMP_SWITCH = (-0.20, -0.82, 0.018)  # on its cord: the lamp hangs over its own base, where no hand fits
+LAMP_BUTTON, LAMP_LIGHT = "lamp_button", "lamp_light"
+BUTTON_TRAVEL = 0.003  # how far its button goes down
 # Against the wall, right beside the tub, so that the table in front of it stays free (owner, 2026-12-28). It holds the iPad
 # and the notebook on edge, with their ends towards the user, like two more books in the row beside it.
 RACK = (-0.32, -0.28)
@@ -84,12 +86,6 @@ CUP, PENCIL_CUP = (0.42, -0.83), (-0.34, 0.80)
 CUP_FLOOR = 0.006  # what is in a cup stands on its bottom...
 CUTLERY_OUT, PENS_OUT = 0.010, 0.018  # ...each piece this far to its own side. Cutlery has wide heads...
 LEANS_IN_CUP = radians(5.5)  # ...and leans outwards against the rim
-# Flush with the front edge of the table: a napkin is slid over that edge to get hold of it.
-NAPKINS = (0.414, -0.68)
-STACK_HEIGHT, NAPKIN_THICK = (
-    0.009,
-    0.003,
-)  # the part of the stack that stays, and each of the loose ones on top
 
 
 def _in_cup(side: float, cup=CUP, out: float = CUTLERY_OUT) -> tuple[float, float, float, float]:
@@ -103,20 +99,16 @@ HOMES: dict[str, tuple[float, float, float, float]] = {
     "ipad": _in_rack(RACK_SLOT),
     "notebook": _in_rack(-RACK_SLOT),
     "utensil_cup": (*CUP, 0.0, 0.0),
-    "napkins": (*NAPKINS, 0.0, 0.0),
     "pencil_cup": (*PENCIL_CUP, 0.0, 0.0),
     "charger": (0.42, 0.80, 0.0, pi),
 } | {
-    # What can be taken out of the cup and off the stack one at a time, bottom one first.
+    # What can be taken out of the cups one at a time.
     "fork": _in_cup(0.5),
     "spoon": _in_cup(2.6),
     "knife": _in_cup(4.7),
     "pencil": _in_cup(pi / 3, PENCIL_CUP, PENS_OUT),
     "blue_pen": _in_cup(pi, PENCIL_CUP, PENS_OUT),
     "red_pen": _in_cup(5 * pi / 3, PENCIL_CUP, PENS_OUT),
-    "napkin_1": (*NAPKINS, STACK_HEIGHT, 0.0),
-    "napkin_2": (*NAPKINS, STACK_HEIGHT + NAPKIN_THICK, 0.0),
-    "napkin_3": (*NAPKINS, STACK_HEIGHT + 2 * NAPKIN_THICK, 0.0),
 }
 
 

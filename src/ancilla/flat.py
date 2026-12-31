@@ -1,24 +1,19 @@
-"""Pushing a book that lies flat along the table, and pinching what sticks out over the edge of it.
+"""Pushing a book that lies flat along the table.
 
 Two hands stand a flat book up (tilting.py), but only where both can reach it and where nothing is in the way. If it lies
-somewhere else, one hand comes down beside or behind it and pushes it there first, never over the edge of the table.
-
-Only a napkin, slid off its stack (napkins.py), is taken at the edge: the hand comes in from the side, level and half of it
-below the table top, pinches what sticks out, and swings it up. This file only plans. Mover carries it out.
+somewhere else, one hand comes down beside or behind it and pushes it there first, never over the edge of the table. This
+file only plans. Mover carries it out.
 """
 
 from dataclasses import dataclass
-from itertools import product
 
 import numpy as np
 
 from . import layout as L
 from .paths import Legs, NoPath, Planner
-from .reach import JOINT_MARGIN, Reach, Tip, hand_down, turn_about
+from .reach import JOINT_MARGIN, Reach, hand_down, turn_about
 
 EDGE = L.TABLE_SIZE[0] / 2  # x of the table's front edge
-PINCH_X = (0.046, 0.056, 0.064)  # this far beyond the edge: the hand is about 9 cm deep, wrist included
-PINCH_IN = 0.03  # how far the fingertips reach in over the side
 SQUARE = 25.0  # a book turned further than this from straight can't be pushed squarely
 FINGER = 0.012  # half the depth of a finger, seen from the side
 FINGERS_APART = 0.08  # between the open fingertips
@@ -33,12 +28,6 @@ LOW = 0.0075  # the height to push at: the fingertips are 3 mm above the table
 LEAN = np.radians(8)
 RISE = (0.004, 0.007)
 PUSH = (0.4, 0.9)
-GETS_AWAY = 0.10  # afterwards the hand has to be able to rise this far. A stretched arm got stuck right above the book
-NEARLY_SQUARE = np.radians(1.0)  # turned less than this, in line with the book is as good as straight
-STANDS_IN = (
-    0.03  # it has to stand with its middle at least this far from the edge of the table, or it falls off
-)
-PULL_IN = 0.10  # the hand comes in from this far to the side
 
 
 @dataclass(frozen=True)
@@ -51,7 +40,6 @@ class Lying:
     length: float  # towards the user
     width: float
     thick: float
-    on: float = 0.0  # height of what it lies on
 
     @property
     def half_depth(self) -> float:
@@ -168,84 +156,6 @@ def _push_straight(
             return None
         path.append(pose)
     return np.array([pose.joints for pose in path])
-
-
-def pinch(planner: Planner, joints: np.ndarray, book: Lying) -> tuple[Legs, np.ndarray]:
-    """The way in to pinch what sticks out over the edge, and then the swing that stands the book up."""
-    solver, side = planner.solver, 1 if planner.arm == "right" else -1
-    solver.ignored |= solver.target
-    along = np.array([np.cos(book.turn), np.sin(book.turn), 0.0])
-    outward = side * np.array([-along[1], along[0], 0.0])
-    near_side = np.array([book.x, book.y, 0.0]) + outward * (book.width / 2 - PINCH_IN)
-    # The fingers close from above and below, so the hand needn't be as crooked as the book. In line with a crooked book,
-    # the outer side of the hand can swing into the edge of the table. Coming in straight, it never does.
-    ways = [-outward] if abs(book.turn) < NEARLY_SQUARE else [-outward, np.array([0.0, -side, 0.0])]
-    # A crooked book swings towards the edge or away from it. If its middle would come too close, it is pulled back meanwhile.
-    stands_at = book.x - outward[0] * book.width / 2
-    back_on = max(0.0, stands_at - (EDGE - STANDS_IN)) * along
-    swung_too_little = False
-    # The closest first, for the best hold. A thin book lies lower, and then the wrist needs more room.
-    for fingers, beyond in product(ways, PINCH_X):
-        if beyond > book.sticks_out - FINGER:
-            continue
-        at = (
-            near_side
-            + along * (EDGE + beyond - near_side[0]) / along[0]
-            + (0, 0, book.on + book.thick / 2 + 0.0005)
-        )
-        far_edge = at - outward * (book.width - PINCH_IN)
-        for start in level_poses(planner, at, _level(fingers)):
-            rotation = solver.at(start.joints)[1]
-            out = at - PULL_IN * fingers
-            back = solver.straight_line(start, at, out, rotation)
-            if back is None:
-                continue
-            for height in (0.30, 0.22, 0.16):
-                lift = solver.straight_line(back[-1], out, (*out[:2], height), rotation, steps=18)
-                if lift is None:
-                    continue
-                try:
-                    there = planner.cross(joints, lift[-1].joints, "the edge of the table")
-                except NoPath:
-                    continue
-                # In the centre the arm can't swing the book right up on the spot, so it draws it closer on the way.
-                for closer in (0.0, 0.05, 0.10, 0.15):
-                    tip = Tip(
-                        (far_edge[0], far_edge[1], book.on + 0.002),
-                        tuple(side * along),
-                        tuple(np.array([0.0, side * closer, 0.0]) - back_on),
-                        True,
-                    )
-                    swing = solver.tip(start, tip)
-                    if len(swing) > 1 and _can_leave(planner, swing[-1].joints):
-                        way = [np.array([pose.joints for pose in leg[::-1]]) for leg in (lift, back)]
-                        return [*there, *way], np.array([pose.joints for pose in swing])
-                swung_too_little = True
-                break
-    raise NoPath(
-        f"the {planner.arm} arm can't swing it up"
-        if swung_too_little
-        else f"the {planner.arm} arm can't get its hand to the edge of the table there"
-    )
-
-
-def _level(fingers: np.ndarray) -> np.ndarray:
-    """The hand level, with its fingers pointing this way and closing up and down."""
-    up = np.array([0.0, 0.0, 1.0])
-    return np.column_stack([up, np.cross(fingers, up), fingers])
-
-
-def _can_leave(planner: Planner, joints: np.ndarray) -> bool:
-    """Once the book stands and has been let go of, can the hand get up and away from it?"""
-    try:
-        legs = planner.back_up(joints)
-        return bool(legs) and bool(
-            planner.solver.at(legs[-1][-1])[0][2] > planner.solver.at(joints)[0][2] + GETS_AWAY
-        )
-    except NoPath:
-        return False
-    finally:
-        planner.solver.ignored |= planner.solver.target
 
 
 def level_poses(planner: Planner, at: np.ndarray, rotation: np.ndarray):

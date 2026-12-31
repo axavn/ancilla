@@ -58,6 +58,11 @@ class Eyes(Reads):
             mujoco.mj_kinematics(self.model, self._seen)
         return self._seen
 
+    @property
+    def lamp_on(self) -> bool:
+        """Nobody mistakes a light for the dark."""
+        return self._env.lamp_on
+
     @contextmanager
     def imagine(self, name: str, position: np.ndarray, rotation: np.ndarray) -> Iterator[None]:
         """See one thing somewhere else for a moment, to find out what could be done with it there."""

@@ -187,41 +187,6 @@ def _chip_bag(s: Shapes) -> None:
         s.collide("box", (half_width * 0.93, half, (top - bottom) / 2), (0, 0, (top + bottom) / 2), mass)
 
 
-def _napkins(s: Shapes) -> None:
-    """The part of the stack that stays where it is. The napkins that can be taken lie on top of it."""
-    half, h, layers = NAPKIN / 2, L.STACK_HEIGHT, 5
-    s.collide("box", (half, half, h / 2), (0, 0, h / 2), 0.04, friction=PAPER)
-    for i in range(layers):
-        shift = 0.0012 * ((i * 5) % 3 - 1)
-        s.show(
-            "box",
-            (half - 0.0015, half - 0.0015, h / layers / 2 - 0.0003),
-            (shift, -shift, (i + 0.5) * h / layers),
-            rgba=(0.93, 0.91, 0.86, 1) if i % 2 else (0.85, 0.83, 0.78, 1),
-        )
-
-
-# One napkin, folded in four. Stiff like card: a real one would sag. It is described standing on an edge, as a book is.
-NAPKIN, PAPER = 0.165, 0.4  # length of its sides, and how rough paper is. A fingertip is 1.0
-
-
-def _napkin(s: Shapes, place: int) -> None:
-    """The one in this place on the stack, 1 at the bottom. No two are exactly the same size, and that has a reason: when two
-    equal boxes lie exactly on top of each other, MuJoCo finds one contact more than it has room for, and stops."""
-    half, thick = NAPKIN / 2, L.NAPKIN_THICK / 2
-    side = half - 0.0003 * place
-    s.collide("box", (side, thick, side), (0, 0, half), 0.005, friction=PAPER, firm=True)
-    s.show("box", (half - 0.001, thick - 0.0004, half - 0.001), (0, 0, half), rgba=(0.95, 0.93, 0.88, 1))
-    fold = (0.80, 0.77, 0.71, 1)
-    for size, at in (
-        ((half - 0.002, thick - 0.0002, 0.0005), (0, 0, half)),
-        ((0.0005, thick - 0.0002, half - 0.002), (0, 0, half)),
-        ((half - 0.008, thick - 0.0002, 0.0012), (0, 0, 0.010)),
-        ((half - 0.008, thick - 0.0002, 0.0012), (0, 0, NAPKIN - 0.010)),
-    ):
-        s.show("box", size, at, rgba=fold)
-
-
 def _cup(s: Shapes, h: float, colour, mass: float) -> None:
     """A plain straight cup, 7.4 cm wide so that it fits between the fingers as a whole."""
     r, wall = CUP_RADIUS, 0.003
@@ -406,7 +371,6 @@ class ObjectType:
     upright: Rest | None = None  # how it stands when it is put away, if that isn't how it stands: books only
     flat: bool = False  # can't stand by itself, so it lies wherever it is put
     kept_in: str | None = None  # what it stands in as long as nobody has used it
-    slides_on: float = 0.0  # let go of while it is being laid down, it slides this much further (measured)
 
 
 # How things face, seen from the chair. A book that is put away stands as on a bookshelf: the top of the page up and the
@@ -419,7 +383,6 @@ READY_TO_READ = Rest(up=(0, -1, 0), away=(-1, 0, 0))
 LENGTHWAYS = Rest(away=(0, 1, 0), same_every=180)
 HEAD_AWAY = Rest(up=(0, -1, 0), away=(0, 0, 1))  # cutlery: face up, handle towards the user
 POINT_AWAY = replace(HEAD_AWAY, same_every=180, either_edge=True)  # pens: straight ahead is enough
-SQUARE_ON = Rest(up=(0, -1, 0), away=(-1, 0, 0), same_every=90, either_edge=True)  # a napkin, either face up
 
 OBJECTS: dict[str, ObjectType] = {
     "mug": ObjectType(
@@ -487,9 +450,6 @@ OBJECTS: dict[str, ObjectType] = {
     ),
     "pencil_cup": ObjectType(_pencil_cup, CUP_RADIUS, CUP_RADIUS, 0.143, stands=ANY_WAY_ROUND),
     "utensil_cup": ObjectType(_utensil_cup, CUP_RADIUS, CUP_RADIUS, 0.163, stands=ANY_WAY_ROUND),
-    "napkins": ObjectType(
-        _napkins, 0.118, NAPKIN / 2, L.STACK_HEIGHT, stands=Rest(away=(0, 1, 0), same_every=90)
-    ),
     "charger": ObjectType(_charger, 0.044, 0.026, 0.028, stands=Rest(away=(1, 0, 0))),
 }
 OBJECTS |= {
@@ -521,20 +481,6 @@ OBJECTS |= {
         ("blue_pen", partial(_pen, colour=(0.12, 0.22, 0.60, 1))),
         ("red_pen", partial(_pen, colour=(0.70, 0.12, 0.12, 1))),
     )
-}
-NAPKINS = ("napkin_1", "napkin_2", "napkin_3")  # from the bottom up
-OBJECTS |= {
-    name: ObjectType(
-        partial(_napkin, place=place),
-        0.118,
-        L.NAPKIN_THICK / 2,
-        NAPKIN,
-        stands=ON_A_LONG_EDGE,
-        lies=SQUARE_ON,
-        flat=True,
-        slides_on=0.010,
-    )
-    for place, name in enumerate(NAPKINS, 1)
 }
 
 

@@ -5,13 +5,13 @@ same rules as the real one, so the agent can be tried without waiting for a simu
 simdesk.py. Nothing in this file needs the simulator.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Protocol
 
 from . import layout as L
-from .objects import NAPKINS, OBJECTS, is_book, lies_there, rest_at
+from .objects import OBJECTS, is_book, lies_there, rest_at
 
 # What there is to know about each object besides its name. Only facts: where it belongs is for the agent to work out.
 FACTS = {
@@ -35,7 +35,6 @@ FACTS = {
     "notebook": "a notebook, 25 cm tall",
     "pencil_cup": "a cup to keep the pencil and pens in",
     "utensil_cup": "a cup to keep the clean fork, spoon and knife in",
-    "napkins": "the rest of the stack of clean napkins",
     "charger": "a phone charger, not plugged in",
     "fork": "a clean fork",
     "spoon": "a clean spoon",
@@ -43,7 +42,7 @@ FACTS = {
     "pencil": "a sharp pencil",
     "blue_pen": "a blue pen",
     "red_pen": "a red pen",
-} | dict.fromkeys(NAPKINS, "one clean paper napkin")
+}
 LAPTOP = "laptop"  # not in OBJECTS: no single hand can hold it
 LAPTOP_FACT = "a laptop, open. It takes both arms, and only fits on table_centre, table_right or usual_place"
 LAPTOP_SPOTS = (L.USUAL_PLACE, "table_centre", "table_right")
@@ -53,7 +52,6 @@ HOME_PLACES = {
     "ipad": "in the rack",
     "notebook": "in the rack",
     "utensil_cup": "at the front left edge",
-    "napkins": "at the front left edge",
     "pencil_cup": "in the back right corner",
     "charger": "at the front right edge",
     "fork": "in the utensil_cup",
@@ -62,7 +60,7 @@ HOME_PLACES = {
     "pencil": "in the pencil_cup",
     "blue_pen": "in the pencil_cup",
     "red_pen": "in the pencil_cup",
-} | dict.fromkeys(NAPKINS, "on the stack of napkins")
+}
 
 
 @dataclass(frozen=True)
@@ -83,13 +81,20 @@ class Seen:
     can_be_moved: bool = True
 
 
+Moves = list[tuple[str, str]]  # things and the spots they should go to, in this order
+OnDone = Callable[[int, Outcome], None] | None
+
+
 class Desk(Protocol):
     def look(self) -> list[Seen]: ...
 
     def put(self, thing: str, spot: str) -> Outcome: ...
 
+    def put_all(self, moves: Moves, on_done: OnDone = None) -> list[Outcome]:
+        """Do a whole list, at the same time where possible, and call `on_done` with the number of each as it ends."""
+
     def stop(self) -> None:
-        """Freeze at once. May be called while `put` is still busy."""
+        """Freeze at once. May be called while `put` or `put_all` is still busy."""
 
     def resume(self) -> None: ...
 
@@ -99,11 +104,6 @@ class Desk(Protocol):
 
 def is_small(thing: str) -> bool:
     return thing != LAPTOP and OBJECTS[thing].radius <= L.SMALL
-
-
-def on_the_stack(thing: str, top: str | None) -> str:
-    """Where a napkin is that nobody has taken yet. `top` is the one that lies on top of it, if any."""
-    return f"In its usual place, {HOME_PLACES[thing]}, {f'under the {top}' if top else 'on top'}"
 
 
 def in_words(seen: list[Seen]) -> str:
@@ -160,7 +160,6 @@ def _free_beside(laptop_spot: str | None, thing: str, spot: str) -> list[bool]:
 class FakeDesk:
     """Arms that never miss, unless told to: `trouble` lists what goes wrong the first times something is moved."""
 
-    CANNOT_LIFT = ("napkins",)
     HOLDS = MappingProxyType({"dish_tub": 4, "trash_bin": 2})
 
     def __init__(self, things: tuple[str, ...], trouble: Mapping[str, tuple[str, ...]] | None = None):
@@ -171,10 +170,7 @@ class FakeDesk:
         self.stopped = False
 
     def look(self) -> list[Seen]:
-        return [
-            Seen(thing, self._where(thing, spot), spot, thing not in self.CANNOT_LIFT)
-            for thing, spot in self.on.items()
-        ]
+        return [Seen(thing, self._where(thing, spot), spot) for thing, spot in self.on.items()]
 
     def _where(self, thing: str, spot: str | None) -> str:
         if thing == LAPTOP:
@@ -187,18 +183,11 @@ class FakeDesk:
                 return f"On {spot}, lying flat"
             how = {id(kind.lies): "lying flat", id(kind.upright): "standing upright"}
             return f"On {spot}, {how.get(id(rest), 'standing on its edge')}"
-        if thing in NAPKINS and thing not in self.moved:
-            return on_the_stack(thing, self._on_top_of(thing))
         if thing in L.HOMES and thing not in self.moved:
             return f"In its usual place, {HOME_PLACES[thing]}"
         if is_book(thing) and thing not in self.moved:
             return "Loose on the table, lying flat"
         return "Loose on the table, standing on its edge" if OBJECTS[thing].lies else "Loose on the table"
-
-    def _on_top_of(self, thing: str) -> str | None:
-        """The napkin on top of the stack, if that isn't this one."""
-        top = max(name for name in NAPKINS if name in self.on and name not in self.moved)
-        return None if top == thing else top
 
     def put(self, thing: str, spot: str) -> Outcome:
         if self.stopped:
@@ -213,6 +202,14 @@ class FakeDesk:
         if spot == L.USUAL_PLACE:
             return Outcome(True, f"the {thing} is in its usual place")
         return Outcome(True, f"the {thing} is {'in the' if L.SPOTS[spot].is_container else 'on'} {spot}")
+
+    def put_all(self, moves: Moves, on_done: OnDone = None) -> list[Outcome]:
+        outcomes = []
+        for k, (thing, spot) in enumerate(moves):
+            outcomes.append(self.put(thing, spot))
+            if on_done:
+                on_done(k, outcomes[-1])
+        return outcomes
 
     def _problem(self, thing: str, spot: str) -> str | None:
         if thing == LAPTOP:
@@ -236,15 +233,6 @@ class FakeDesk:
             return f"the {thing} has a fixed place and can't be moved"
         if thing not in self.on:
             return f"there is no {thing} on the table"
-        if thing in self.CANNOT_LIFT:
-            return f"I don't know how to pick up the {thing} yet"
-        if thing in NAPKINS and self.on[thing] != spot:
-            if thing in self.moved:
-                return f"the {thing} lies flat on the table, and is too thin to get hold of again"
-            if top := self._on_top_of(thing):
-                return f"the {top} lies on top of the {thing}, so that one has to be taken first"
-            if L.SPOTS[spot].arms == ("right",) and not L.SPOTS[spot].is_container:
-                return f"the left arm can't reach {spot}, and a napkin can't be passed from hand to hand"
         others = [other for other, place in self.on.items() if place == spot and other != thing]
         beside_laptop = _free_beside(self.on[LAPTOP], thing, spot)
         if not any(beside_laptop):

@@ -4,8 +4,7 @@ uv run python scripts/check_reach.py            step 1: each arm to its spots, o
 uv run python scripts/check_reach.py --desk     step 4: a hand to every object on 24 lived-in desks (a minute)
 
 --desk only asks whether a hand can come straight down on an object without touching anything else, not whether
-it can hold it. The fingers go either side of the thin way through, near the top. The napkins are too
-wide for that, so there the open hand only has to get just above them. The bowl is taken by its rim, on any side.
+it can hold it. The fingers go either side of the thin way through, near the top. The bowl is taken by its rim, on any side.
 """
 
 import sys
@@ -15,7 +14,6 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 
 from ancilla import layout as L
-from ancilla.napkins import STACK
 
 WORKERS = 6
 _solvers = {}
@@ -45,7 +43,6 @@ def _reach_switch() -> bool:
     return _spare(("left", L.Spot("", (x, y, top), (), ""))) is not None
 
 
-TOO_WIDE = "napkins"
 DESKS = 24
 
 
@@ -65,12 +62,12 @@ def _hand_to_everything(seed: int | None) -> dict[str, dict[str, str | None]]:
     for name in env.object_names:
         if is_book(name) and name not in L.HOMES:
             continue  # it lies flat, and no hand gets hold of that from above. check_grips.py --desk covers those
-        if OBJECTS[name].flat or name == STACK:
-            continue  # the same goes for napkins, and cutlery stands in a cup. See check_cutlery.py
+        if OBJECTS[name].flat:
+            continue  # it stands in a cup. See check_cutlery.py
         kind, turn, answers[name] = OBJECTS[name], env.object_turn(name), {}
         place = env.object_pose(name)[0]
-        height = kind.height + 0.01 if name == TOO_WIDE else max(kind.height - 0.02, 0.008)
-        is_round = name == TOO_WIDE or kind.radius - kind.core < 0.002
+        height = max(kind.height - 0.02, 0.008)
+        is_round = kind.radius - kind.core < 0.002
         closing = None if is_round else (float(np.pi / 2 + turn),)  # every object is thinnest across its y
         ways = [(place, height, closing)]
         if name == "bowl":

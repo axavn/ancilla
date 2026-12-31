@@ -1,4 +1,4 @@
-"""Small things: one fork, spoon, knife, pen or pencil out of its cup, and one napkin off the stack."""
+"""Small things: one fork, spoon, knife, pen or pencil out of its cup."""
 
 import numpy as np
 import pytest
@@ -7,7 +7,7 @@ from ancilla import layout as L
 from ancilla.desk import FakeDesk
 from ancilla.eyes import OFF, TURNED, Eyes
 from ancilla.mover import ON_SPOT, Mover
-from ancilla.objects import NAPKINS, OBJECTS, rest_at
+from ancilla.objects import OBJECTS, rest_at
 from ancilla.scene import TableScene
 from ancilla.simdesk import SimDesk
 
@@ -113,50 +113,10 @@ def test_the_cup_takes_its_cutlery_along():
         assert mover.in_cup(piece), piece
 
 
-def test_napkins_come_off_the_stack_one_at_a_time():
-    mover = tidy()
-    refused = mover.put("napkin_2", "table_left")
-    assert not refused.ok and "napkin_3 lies on top of the napkin_2" in refused.reason
-    before = {name: mover.env.middle(name).copy() for name in ("napkin_1", "napkin_2")}
-    result = mover.put("napkin_3", "table_left")
-    assert result.ok, result.reason
-    is_flat(mover, "napkin_3", "table_left")
-    for name, place in before.items():
-        assert np.linalg.norm(mover.env.middle(name) - place) < 0.01, f"the {name} came along"
-    result = mover.put("napkin_2", "left_side")
-    assert result.ok, result.reason
-    is_flat(mover, "napkin_2", "left_side")
-    is_flat(mover, "napkin_3", "table_left")
-
-
-@pytest.mark.parametrize(
-    ("thing", "spot", "words"),
-    [
-        ("napkin_3", "table_right", "can't be passed from hand to hand"),
-        ("napkin_3", "trash_bin", "too big"),
-        ("napkins", "table_left", "don't know how to pick up"),
-    ],
-)
-def test_what_does_not_work_is_refused_before_touching_it(thing, spot, words):
-    mover = tidy()
-    before = mover.env.middle(thing).copy()
-    result = mover.put(thing, spot)
-    assert not result.ok and words in result.reason, result.reason
-    assert np.linalg.norm(mover.env.middle(thing) - before) < 0.001
-
-
-def test_a_napkin_needs_a_free_spot():
-    mover = tidy("can")
-    mover.env.place("can", (0.30, -0.15, 0.0))
-    result = mover.put("napkin_3", "table_left")
-    assert not result.ok and "because of the can" in result.reason
-
-
-@pytest.mark.parametrize("thing", ["fork", "napkin_3"])
 @pytest.mark.parametrize("height", [0.03, 0.12])
-def test_stopped_halfway_and_then_finished(thing, height):
-    """Stop while it comes out of the cup, off the stack, or hangs above the table. Afterwards the arm can go on."""
-    mover = tidy("can")
+def test_stopped_halfway_and_then_finished(height):
+    """Stop while it comes out of the cup, or hangs above the table. Afterwards the arm can go on."""
+    mover, thing = tidy("can"), "fork"
     mover.env.place("can", (0.30, 0.30, 0.0))
     start, pressed = mover.env.bottom(thing), []
 
@@ -174,8 +134,8 @@ def test_stopped_halfway_and_then_finished(thing, height):
     assert mover.put("can", "trash_bin").ok
 
 
-@pytest.mark.parametrize(("thing", "spot"), [("fork", "table_left"), ("napkin_3", "table_left")])
-def test_it_works_with_eyes_that_are_slightly_wrong(thing, spot):
+def test_it_works_with_eyes_that_are_slightly_wrong():
+    thing, spot = "fork", "table_left"
     env = TableScene(tuple(L.HOMES), seed=1)
     env.reset()
     mover = Mover(env, Eyes(env, OFF, TURNED, seed=1), 3)
@@ -184,32 +144,16 @@ def test_it_works_with_eyes_that_are_slightly_wrong(thing, spot):
     is_flat(mover, thing, spot)
 
 
-def test_the_agent_sees_what_is_in_the_cup_and_on_the_stack():
+def test_the_agent_sees_what_is_in_the_cup():
     env = TableScene(tuple(L.HOMES), seed=0)
     env.reset()
     for desk in (SimDesk(env), FakeDesk(tuple(L.HOMES))):
         seen = {thing.name: thing.where for thing in desk.look()}
         assert "in the utensil_cup" in seen["fork"].lower()
-        assert "on top" in seen[NAPKINS[-1]] and "under the napkin_3" in seen[NAPKINS[0]]
 
 
-def test_fake_napkins_follow_the_rules_of_the_real_ones():
+def test_the_fake_desk_keeps_one_flat_thing_on_a_spot():
     desk = FakeDesk(tuple(L.HOMES))
-    assert "napkin_3 lies on top" in desk.put("napkin_2", "table_left").reason
-    assert "can't be passed" in desk.put("napkin_3", "table_right").reason
-    assert not desk.put("napkin_3", "trash_bin").ok
-    assert desk.put("napkin_3", "table_left").ok
-    assert "too thin" in desk.put("napkin_3", "left_side").reason
-    assert desk.put("napkin_2", "left_side").ok
-    assert not desk.put("fork", "left_side").ok  # one flat thing on a spot
+    assert desk.put("spoon", "left_side").ok
+    assert not desk.put("fork", "left_side").ok
     assert desk.put("fork", "table_centre").ok
-
-
-def test_no_two_napkins_are_exactly_the_same_size():
-    """MuJoCo stops with an error when two equal boxes lie exactly on top of each other. The demo would end there."""
-    model = TableScene(tuple(L.HOMES), seed=0).model
-    sizes = []
-    for name in ("napkins", *NAPKINS):
-        parts = np.flatnonzero((model.geom_bodyid == model.body(name).id) & (model.geom_contype > 0))
-        sizes.append(max(model.geom_size[g][0] for g in parts))
-    assert (-np.diff(sizes) > 0.0002).all(), sizes

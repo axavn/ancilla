@@ -8,12 +8,10 @@ from ancilla.objects import OBJECTS
 from ancilla.reach import ArmSolver, hand_down
 from ancilla.scene import TableScene
 
-TOO_WIDE = {"napkins"}  # and solid, so there is no rim to hold it by either
-
 
 @pytest.mark.parametrize("name", OBJECTS)
-def test_everything_that_fits_between_the_fingers_gets_a_grip(name):
-    assert bool(grips(name)) == (name not in TOO_WIDE)
+def test_everything_gets_a_grip(name):
+    assert grips(name)
     for grip in grips(name):
         assert 0 < grip.width <= WIDEST
         assert 0 < grip.height < OBJECTS[name].height

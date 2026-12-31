@@ -25,6 +25,7 @@ from .eyes import Eyes
 from .paths import Legs, NoPath, Planner
 from .reach import ArmSolver, arm_joints
 from .scene import FINGERS_OPEN, FINGERS_SHUT, TableScene
+from .traffic import LEAST, LOOK_AGAIN, Traffic
 
 STIFFNESS = 400.0
 DAMPING = 2 * np.sqrt(STIFFNESS)
@@ -38,6 +39,7 @@ SETTLE_TIME = 0.6
 BLOCKED_ERROR = 0.08  # radians behind the plan that means something is in the way
 BLOCKED_TIME = 0.10
 
+LONGEST_WAIT = 120.0  # seconds for the other arm to get out of the way, longer than any job takes
 GRIP_TIME = 1.0  # the most time to allow for the fingers to finish moving
 
 
@@ -109,7 +111,7 @@ class Arms:
     """Both arms. Call tick() over and over to make time pass; go_to() does that for you."""
 
     def __init__(self, env: TableScene, eyes: Eyes | None = None):
-        self.model, self.data = env.mj
+        self.env, (self.model, self.data) = env, env.mj
         carefully(mujoco.mj_forward, self.model, self.data)
         self.eyes = eyes or Eyes(env)  # plans are made from what these see, not from where things really are
         self.reached_for = 0  # how many times a hand has set off for an object
@@ -118,6 +120,10 @@ class Arms:
         self._stops = self._stops_handled = 0  # counted, so a quick resume can't revive a stopped move
         self._stops_before: int | None = None  # when the command that is being carried out began
         self._mass = np.zeros((self.model.nv, self.model.nv))
+        self.traffic: Traffic | None = None  # keeps the arms apart while both are at work (together.py)
+        self.turns: dict[
+            int, Callable[[], None]
+        ] = {}  # and these threads wait for the clock instead of moving it
 
     # --- stopping -------------------------------------------------------------------------------
 
@@ -199,11 +205,12 @@ class Arms:
         if self.stopped:
             return Result(False, "stopped: the arms are frozen until someone resumes them")
         self._obey_stop()  # finish off an older stop now, or the first tick would cancel this new move
-        arm.solver.see(self.eyes.data, target)
         try:
-            legs = plan(arm.planner, self.data.qpos[arm.qpos].copy())
+            legs = self._way(name, plan, target, stops)
         except NoPath as problem:
             return Result(False, str(problem))
+        if isinstance(legs, str):
+            return Result(False, f"{legs} {goal}")
         self.reached_for += bool(target and legs)
         target = arm.solver.at(legs[-1][-1] if legs else arm.hold)[0]
         if self._stops != stops:
@@ -231,6 +238,50 @@ class Arms:
                 ok = error <= ARRIVED
                 reason = f"at {goal}" if ok else f"ended {error * 100:.1f} cm away from {goal}"
                 return Result(ok, reason, error, seconds)
+
+    def _way(
+        self, name: str, plan: Callable[[Planner, np.ndarray], Legs], target: str | None, stops: int
+    ) -> Legs | str:
+        """A plan that may be carried out now, or why there won't be one.
+
+        With both arms at work it may have to wait until the other one is out of the way. If that one stands still, there is
+        no point in waiting: then it looks for a way around it.
+        """
+        arm, traffic, gives_up = self.arms[name], self.traffic, self.data.time + LONGEST_WAIT
+        wanted, around_it = None, False
+        try:
+            while True:
+                arm.solver.see(self.eyes.data, target, around_it)
+                try:
+                    legs = plan(arm.planner, self.data.qpos[arm.qpos].copy())
+                    if traffic is None or traffic.may_go(name, legs, around_it):
+                        return legs
+                except NoPath:
+                    if not around_it:
+                        raise
+                if around_it:
+                    traffic.no_way_round.add(name)
+                else:
+                    wanted = traffic.outlines[name].sweep(legs)
+                if name not in traffic.waiting:
+                    traffic.waiting.append(name)
+                while True:
+                    for _ in range(LOOK_AGAIN):
+                        self.tick()
+                        if self._stops != stops:
+                            return "stopped before setting off for"
+                    around_it = False
+                    if traffic.clear(name, [wanted], LEAST):
+                        break  # and then plan again: things may have moved
+                    if around_it := traffic.standing(name) and name not in traffic.no_way_round:
+                        break
+                    if traffic.jammed(name) or self.data.time > gives_up:
+                        return "the arms are in each other's way on the way to"
+        finally:
+            if traffic is not None:
+                traffic.no_way_round.discard(name)
+                if name in traffic.waiting:
+                    traffic.waiting.remove(name)
 
     def grip(
         self,
@@ -327,6 +378,8 @@ class Arms:
 
     def tick(self) -> None:
         """Let 20 ms pass."""
+        if wait := self.turns.get(threading.get_ident()):
+            return wait()
         for _ in range(STEPS_PER_TICK):
             self._obey_stop()  # checked before every single physics step
             carefully(mujoco.mj_step1, self.model, self.data)
@@ -335,6 +388,7 @@ class Arms:
                 self._drive(arm)
             mujoco.mj_step2(self.model, self.data)
         mujoco.mj_kinematics(self.model, self.data)
+        self.env.react()
 
     def _drive(self, arm: _Arm) -> None:
         angles, speeds = self.data.qpos[arm.qpos], self.data.qvel[arm.dofs]

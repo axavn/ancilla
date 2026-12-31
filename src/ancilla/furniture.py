@@ -52,8 +52,22 @@ def lamp(s: Shapes) -> None:
     s.collide("cylinder", (0.075, 0.009), (0, 0, 0.009), 1.0)
     x, y, top = np.subtract(L.LAMP_SWITCH, (*L.LAMP, 0))
     s.rod((0.07, 0, 0.003), (x, y, 0.003), 0.003, BLACK)
-    s.box((0.030, 0.014, top / 2 - 0.002), (x, y, top / 2 - 0.002), rgba=(0.92, 0.92, 0.90, 1))
-    s.show("cylinder", (0.009, 0.002), (x, y, top - 0.002), rgba=(0.78, 0.25, 0.20, 1))
+    thin = 0.0018  # half the thickness of the solid part of the button. It must not touch the case, even pressed all the way
+    case = (top - 2 * thin - L.BUTTON_TRAVEL - 0.0005) / 2
+    s.box((0.030, 0.014, case), (x, y, case), rgba=(0.92, 0.92, 0.90, 1))
+    # The button goes down when it is pressed with 1 to 3 N, and comes back up by itself. scene.py turns the light on.
+    button = s.part(
+        L.LAMP_BUTTON,
+        (x, y, top - thin),
+        (0, 0, 1),
+        (-L.BUTTON_TRAVEL, 0.0),
+        stiffness=600,
+        springref=0.0017,
+        damping=2,
+        armature=0.02,
+    )
+    button.collide("cylinder", (0.011, thin), (0, 0, 0), 0.005)
+    button.show("cylinder", (0.011, 0.004), (0, 0, thin - 0.004), rgba=(0.78, 0.25, 0.20, 1))
     elbow, head = np.array([-0.045, -0.040, 0.27]), np.array([0.045, 0.035, 0.42])
     s.rod((-0.015, -0.012, 0.015), elbow, 0.006, brass, mass=0.1)
     s.rod(elbow, head, 0.006, brass, mass=0.1)
@@ -73,7 +87,8 @@ def lamp(s: Shapes) -> None:
         green,
         shift=head[:2],
     )
-    s.show("sphere", (0.022,), head - (0, 0, 0.022), rgba=(1.0, 0.97, 0.88, 1))
+    s.show("sphere", (0.022,), head - (0, 0, 0.022), material="bulb")
+    s.light(L.LAMP_LIGHT, head - (0, 0, 0.05), (0.15, 0.12, -1))
     s.collide("cylinder", (0.062, 0.038), head - (0, 0, 0.017), 0.2)
 
 

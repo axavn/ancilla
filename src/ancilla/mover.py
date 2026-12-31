@@ -8,6 +8,7 @@ still in the hand, is it on the spot the right way up and the right way round af
 which is what the language model will read to decide what to do next.
 """
 
+import copy
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -24,16 +25,15 @@ from .flat import (
     RISE,
     Lying,
     Shove,
-    pinch,
     push,
 )
 from .grips import Grip, grips, level_grip, lowest, solid_size
-from .napkins import ENOUGH, PRESS, TIPS, on_stack, on_top_of, slid, slide
-from .objects import NAPKINS, OBJECTS, STICKS_OUT, Rest, is_book, lies_there, rest_at
+from .objects import OBJECTS, STICKS_OUT, Rest, is_book, lies_there, rest_at
 from .paths import TRAVEL_HEIGHT, Closing, Legs, NoPath
 from .reach import Tip, hand_down, stands_in
 from .scene import HOME, TableScene
 from .tilting import TiltUp
+from .traffic import Sweep
 from .upright import HOLDS, OnEdge, Swing, reach_for, swings
 
 ON_SPOT = 0.02  # an object counts as placed if its middle is within 2 cm of the spot...
@@ -69,7 +69,7 @@ PAST_THE_CUP = 0.02  # pull cutlery out until it is this far above the cup and e
 # The steeper it still is then, the more room it needs to settle down flat between them, or it jams and is dragged along.
 A_CRACK = 0.006
 PADS = 0.022  # how long the fingertips are
-SLIDES = 3  # how often to slide a napkin before giving up
+TIPS = 0.0044  # the fingertips are this far below the grip point
 
 OnTick = Callable[[], None] | None
 Point = tuple[float, float, float]
@@ -116,7 +116,12 @@ class Mover:
         self._closing: Closing = None  # which way the hand is turned for it...
         self._goal = Goal()  # ...and how exactly it will be let go
         self._planned_hold = np.zeros(3), np.eye(3)  # how the object sits in the hand, in that plan
-        self._halfway: Halfway | None = None  # what a stop has interrupted, if that has to be undone first
+        self._halfway: dict[
+            str, Halfway
+        ] = {}  # what a stop has interrupted, for each arm that has to undo something
+        self.lane: str | None = (
+            None  # the only arm this one may use, while the other is at work on something else
+        )
 
     def move(self, arm: str, thing: str, spot: str, on_tick: OnTick = None) -> Result:
         """Pick an object up, put it on a spot, and check that it is there."""
@@ -128,7 +133,6 @@ class Mover:
             return (
                 self._undo_halfway(on_tick)
                 or self._book_move([arm], thing, spot, on_tick)
-                or self._from_stack([arm], thing, spot, on_tick)
                 or self._stand_up([arm], thing, spot, on_tick)
                 or self._refused(arm, thing, spot, on_tick)
                 or self._pick(arm, thing, on_tick)
@@ -157,6 +161,28 @@ class Mover:
         reason = re.sub(r"\bclearing_\d+\b", "the clear patch in front", result.reason)  # a name of our own
         return Result(result.ok, reason, result.error, self.arms.data.time - began)
 
+    def extra(self, once: Callable[[], Result], on_tick: OnTick = None) -> Result:
+        """Carry out something that isn't a move, such as pressing a button, with the same rules for trying again."""
+        began = self.arms.data.time
+        with self.arms.command():
+            result = self._undo_halfway(on_tick) or self._keep_trying(once)
+        return Result(result.ok, result.reason, result.error, self.arms.data.time - began)
+
+    def needs_free(self, arm: str, what: str) -> Result | None:
+        """Is this hand free for something else? None if it is."""
+        if self.arms.stopped:
+            return Result(False, "stopped: the arms are frozen until someone resumes them")
+        if self.both.carrying:
+            return Result(False, self._both_busy())
+        self._notice_losses()
+        if held := self.holding[arm]:
+            return Result(False, f"the {arm} hand is still holding the {held}, and is needed for {what}")
+        return None
+
+    def make_room(self, arm: str, on_tick: OnTick = None) -> Result | None:
+        """Send the other arm back to rest. None once it is there."""
+        return self._make_room(arm, on_tick)
+
     def _keep_trying(self, once: Callable[[], Result]) -> Result:
         """Look, try, and if that goes wrong, look again and try again.
 
@@ -169,6 +195,48 @@ class Mover:
             if result.ok or self.arms.stopped or self.arms.reached_for == before:
                 break
         return result
+
+    def one_arm(self, arm: str) -> "Mover":
+        """A mover that shares everything with this one, but uses only one arm and leaves the other to its own work."""
+        half = copy.copy(self)
+        half.lane = arm
+        return half
+
+    def can_move(self, thing: str, spot: str) -> Result | None:
+        """Could the one arm do this by itself, from where it is now? None if so. Nothing moves yet."""
+        return self._refused(self.lane, thing, spot, None)
+
+    def trip(self, thing: str, spot: str) -> tuple[list[Sweep], list[Sweep], list[Sweep]]:
+        """The space needed for the move that `can_move` has just worked out: to the thing, over to the spot, and back to rest."""
+        arm = self.arms.arms[self.lane]
+        solver, planner, outline = arm.solver, arm.planner, self.arms.traffic.outlines[self.lane]
+        joints = self.arms.data.qpos[arm.qpos].copy()
+
+        def across(start: np.ndarray) -> tuple[Legs, list]:
+            legs = self._way_across(planner, start, spot)
+            return legs, [outline.sweep([start[None], *legs])]
+
+        if self.holding[self.lane] == thing:
+            solver.see(self.eyes.data)
+            way_in, (legs, over) = [], across(joints)
+        else:
+            solver.see(self.eyes.data, target=thing)
+            place, _ = self._where_to_grip(thing, self._grip)
+            way_in = planner.to_place(
+                joints, place, f"the {thing}", self._grip.height, closing=self._closing, exact=self._exact
+            )
+            start, (point, hand) = way_in[-1][-1], self._hold_of(thing, self._grip)
+            with solver.imagine_carrying(thing, point, hand, self._grip.width):
+                if self.in_cup(thing):
+                    start = planner.pull_out(start, OBJECTS[thing].height + PAST_THE_CUP)[-1][-1]
+                elif self._grip.droop:
+                    start = planner.lift_by(start, LET_HANG)[-1][-1]
+                solver.see(self.eyes.data, target=thing)
+                legs, over = across(start)
+        down = legs[-2] if self._goal.tip else legs[-1]
+        solver.see(self.eyes.data, target=thing)
+        rest = [down[::-1], *planner.home(down[0])]
+        return [outline.sweep(way_in)] if way_in else [], over, [outline.sweep(rest)]
 
     def look(self) -> None:
         """Look at everything again, except what is in a hand: that is felt, not seen."""
@@ -189,9 +257,12 @@ class Mover:
             self._wait_until_still(self.tilter.thing, on_tick)
         if problem := self.both.step_away(on_tick) or self.tilter.step_away(on_tick):
             return problem
-        if self._halfway is None:
-            return None
-        half = self._halfway
+        for half in list(self._halfway.values()):
+            if problem := self._tip_back(half, on_tick):
+                return problem
+        return None
+
+    def _tip_back(self, half: Halfway, on_tick: OnTick) -> Result | None:
         arm = self.arms.arms[half.arm]
 
         def back(planner, q):
@@ -204,7 +275,7 @@ class Mover:
         )
         if not undone.ok:
             return undone
-        self._halfway = None
+        del self._halfway[half.arm]
         if half.leave is None:  # upright in the hand, where it can be carried on from
             self._now_holding(half.arm, half.thing)
             return None
@@ -248,9 +319,7 @@ class Mover:
         y = self.eyes.object_pose(thing)[0][1]
         arms = sorted(L.ARMS, key=lambda arm: abs(L.ARM_BASE[arm][1] - y))
         arms = [arm for arm in arms if self.holding[arm] == thing] or arms
-        if done := self._book_move(arms, thing, spot, on_tick) or self._from_stack(
-            arms, thing, spot, on_tick
-        ):
+        if done := self._book_move(arms, thing, spot, on_tick):
             return done
         return self._stand_up(arms, thing, spot, on_tick) or self._carry(arms, thing, spot, on_tick)
 
@@ -268,7 +337,7 @@ class Mover:
                 problem = refused
         held = thing in self.holding.values()
         fallen = not held and not (self._standing(thing) or self._lying(thing) or self._upright(thing))
-        if fallen or thing in NAPKINS or not self._grips(thing, spot):  # passing it across is no help
+        if fallen or not self._grips(thing, spot):  # passing it across is no help
             return problem
         for giver in arms:
             taker = next(arm for arm in L.ARMS if arm != giver)
@@ -378,7 +447,12 @@ class Mover:
         return origin if rotation[2, 2] > 0 else origin + rotation @ (0, 0, OBJECTS[thing].height)
 
     def _make_room(self, arm: str, on_tick: OnTick) -> Result | None:
-        """For now the arms take turns, so the other one goes back to rest if it isn't there already."""
+        """The arms take turns, so the other one goes back to rest if it isn't there already.
+
+        Unless both are at work: then traffic.py keeps them apart.
+        """
+        if self.lane:
+            return None
         for other in L.ARMS:
             joints = self.arms.data.qpos[self.arms.arms[other].qpos]
             if other != arm and np.abs(joints - HOME).max() > 0.05:
@@ -663,7 +737,6 @@ class Mover:
                 ] < 0:  # the hand would still point down
                     goals.append(self._hand_for(arm, lying + (0, 0, gap), flat, 0.0))
                 continue
-            foot -= falls * kind.slides_on
             if kind.kept_in and (lean := self._leans_aside(arm, axis, flat)):
                 # It leaned in its cup, and so it leans in the hand. Tipped over straight ahead, it would end up askew.
                 c, s = np.cos(lean), np.sin(lean)
@@ -697,6 +770,7 @@ class Mover:
         solver.see(self.eyes.data)
         solver.at(self.arms.data.qpos[solver.qpos])
         kind, others = OBJECTS[thing], [o for o in self.eyes.object_names if o != thing]
+        others = [o for o in others if o not in self.holding.values()]
         taken = [
             [o for o in others if solver.is_near(o, point, kind.core)]
             for point in L.release_points(spot, kind.radius, **self._how(thing, spot))
@@ -873,7 +947,7 @@ class Mover:
 
         def way_in(planner, q):
             legs, swing = reach_for(planner, q, self._on_edge(thing))
-            found.append(swing)
+            found[:] = [swing]
             return legs
 
         there = self.arms.follow(arm, f"the end of the {thing}", way_in, on_tick, target=thing)
@@ -888,13 +962,13 @@ class Mover:
             )
         self._now_holding(arm, thing)
         self.arms.arms[arm].load = None  # the table carries most of the weight until it is up
-        self._halfway = Halfway(arm, thing, found[0].up, found[0].way_out)
+        self._halfway[arm] = Halfway(arm, thing, found[0].up, found[0].way_out)
         swung = self.arms.follow(
             arm, f"turning the {thing} upright", lambda planner, q: [found[0].up], on_tick, target=thing
         )
         if self.arms.stopped:
             return Result(False, f"{swung.reason}; the {arm} hand is still holding the {thing}", swung.error)
-        self._halfway = None
+        self._halfway.pop(arm, None)
         # Clear of the table it hangs straight, and only then is it known how exactly the hand holds it.
         self._now_holding(arm, thing)
         lifted = self.arms.follow(
@@ -1156,13 +1230,13 @@ class Mover:
         if not carried.ok:
             return Result(False, carried.reason + still, carried.error)
         self.arms.arms[arm].load = None  # the table carries most of the weight again
-        self._halfway = Halfway(arm, thing, swing.up, swing.way_out)
+        self._halfway[arm] = Halfway(arm, thing, swing.up, swing.way_out)
         swung = self.arms.follow(
             arm, f"laying the {thing} down", lambda planner, q: [swing.up[::-1]], on_tick, target=thing
         )
         if self.arms.stopped:
             return Result(False, swung.reason + still, swung.error)
-        self._halfway = None
+        self._halfway.pop(arm, None)
         problem = self._let_go_of(arm, thing, swing.way_out, on_tick)
         if self.arms.stopped:
             return problem
@@ -1178,8 +1252,7 @@ class Mover:
         along = self.eyes.rotation(thing)[:, 0]
         turn = (np.arctan2(along[1], along[0]) + np.pi / 2) % np.pi - np.pi / 2
         x, y, _ = self.eyes.middle(thing)
-        on = max(0.0, self.eyes.bottom(thing)) if thing in NAPKINS else 0.0
-        return Lying(float(x), float(y), float(turn), length, width, thick, on)
+        return Lying(float(x), float(y), float(turn), length, width, thick)
 
     def _stand_up(self, arms: list[str], thing: str, spot: str, on_tick: OnTick) -> Result | None:
         """If a book lies flat, stand it up with both hands. None if there is no more to do.
@@ -1188,7 +1261,7 @@ class Mover:
         """
         if thing not in self.eyes.object_names or arms[0] not in L.ARMS or not self._lying(thing):
             return None
-        if OBJECTS[thing].flat or thing in self.holding.values():  # cutlery and napkins can't stand
+        if OBJECTS[thing].flat or thing in self.holding.values():  # cutlery and pens can't stand
             return None
         if refused := self._refusal(arms[0], thing, spot) or self._no_room_to_lie(thing, spot):
             return refused
@@ -1363,125 +1436,6 @@ class Mover:
         self.eyes.look(thing)
         return None if rested.ok else rested
 
-    def _pinch_and_swing(self, arm: str, thing: str, lying: str, on_tick: OnTick) -> Result | None:
-        """Pinch what sticks out over the edge of the table, and swing it up. None if it stands now, still in the hand.
-
-        `lying` is how the reason begins if it doesn't work.
-        """
-        swing = []
-
-        def way_in(planner, q):
-            legs, up = pinch(planner, q, self._lie_of(thing))
-            swing.append(up)
-            swing.append([leg[::-1] for leg in legs[:-3:-1]])
-            return legs
-
-        there = self.arms.follow(arm, f"the side of the {thing}", way_in, on_tick, target=thing)
-        if not there.ok:
-            return Result(False, lying + there.reason)
-        shut = self.arms.grip(arm, shut=True, on_tick=on_tick)
-        if not shut.ok:
-            return shut
-        if thing not in self.arms.pinching(arm):
-            self._opened(arm, on_tick)
-            return Result(False, lying + f"slipped out of the {arm} hand")
-        self._halfway = Halfway(arm, thing, *swing)
-        swung = self.arms.follow(
-            arm, f"standing the {thing} up", lambda planner, q: [swing[0]], on_tick, target=thing
-        )
-        if self.arms.stopped:
-            return Result(False, f"{swung.reason}; the {arm} hand is still holding the {thing}", swung.error)
-        return None
-
-    # --- one napkin off the stack -----------------------------------------------------------------
-
-    def _from_stack(self, arms: list[str], thing: str, spot: str, on_tick: OnTick) -> Result | None:
-        """The whole move for a napkin that isn't in a hand yet. None for everything else."""
-        if thing not in NAPKINS or thing not in self.eyes.object_names or spot not in L.PLACES:
-            return None
-        self._notice_losses()
-        if thing in self.holding.values() or arms[0] not in L.ARMS:
-            return None
-        if refused := self._refusal(arms[0], thing, spot):
-            return refused
-        if not on_stack(self.eyes, thing):
-            return Result(False, f"the {thing} lies flat on the table, and is too thin to get hold of again")
-        if top := on_top_of(self.eyes, thing):
-            return Result(False, f"the {top} lies on top of the {thing}, so that one has to be taken first")
-        before, problem = self.arms.reached_for, None
-        for arm in arms:
-            result = self._refusal(arm, thing, spot) or self._take_napkin(arm, thing, spot, on_tick)
-            if result is None:
-                return self._place(arm, thing, spot, on_tick)
-            if self.arms.stopped or self.arms.reached_for != before:
-                return result
-            problem = problem or result
-        alone = ", and a napkin can't be passed from hand to hand" if "can't reach" in problem.reason else ""
-        return Result(False, problem.reason + alone)
-
-    def _take_napkin(self, arm: str, thing: str, spot: str, on_tick: OnTick) -> Result | None:
-        """Slide the top napkin over the edge of the table, and take it there. None if it hangs from the hand now."""
-        if problem := self._make_room(arm, on_tick) or self._opened(arm, on_tick):
-            return problem
-        if no_way := self._no_way_off_stack(arm, thing, spot):
-            return Result(False, no_way)
-
-        def go(goal: str, plan) -> Result:
-            return self.arms.follow(arm, goal, plan, on_tick, target=thing)
-
-        done = Result(True, "")
-        for _ in range(SLIDES):
-            if self._lie_of(thing).sticks_out >= ENOUGH:
-                break
-            path = []
-
-            def above_it(planner, q, path=path):
-                legs, over_the_edge = slide(planner, q, self._lie_of(thing))
-                path.append(over_the_edge)
-                return legs
-
-            done = go("the napkins", above_it)
-            if done.ok:
-                self.arms.press(arm, PRESS)
-                done = go("the edge with it", lambda planner, q, path=path: path)
-                self.arms.press(arm, 0.0)
-            if self.arms.stopped:
-                return done
-            go("above the napkins", lambda planner, q: planner.back_up(q))
-            self.eyes.look(thing)
-        if self._lie_of(thing).sticks_out < ENOUGH:
-            why = "it couldn't be slid far enough over the edge" if done.ok else done.reason
-            return Result(False, f"the {thing} is still on the stack: {why}")
-        if problem := self._pinch_and_swing(arm, thing, f"the {thing} is still on the stack: it ", on_tick):
-            return problem
-        self._halfway = None
-        if thing not in self.arms.pinching(arm):
-            return self._opened(arm, on_tick) or Result(False, f"the {thing} slipped out of the {arm} hand")
-        self._now_holding(arm, thing)
-        return None
-
-    def _no_way_off_stack(self, arm: str, thing: str, spot: str) -> str | None:
-        """Known before the napkin is touched: could this arm take it, and get it to the spot? None if it could."""
-        solver, planner, napkin = self.arms.arms[arm].solver, self.arms.arms[arm].planner, self._lie_of(thing)
-        joints, there = self.arms.data.qpos[self.arms.arms[arm].qpos].copy(), slid(napkin)
-        solver.see(self.eyes.data, target=thing)
-        try:
-            if napkin.sticks_out < ENOUGH:
-                slide(planner, joints, napkin)
-                solver.see(self.eyes.data, target=thing)
-            _, swing = pinch(planner, joints, there)
-            hand, turned = solver.at(swing[0])
-            rotation = self.eyes.rotation(thing)
-            origin = self.eyes.object_pose(thing)[0] + (there.x - napkin.x, 0, 0)
-            solver.see(self.eyes.data, target=thing)
-            with solver.imagine_carrying(
-                thing, rotation.T @ (hand - origin), rotation.T @ turned, napkin.thick
-            ):
-                self._goal = self._find_room(arm, thing, spot, swing[-1])
-        except NoPath as no_way:
-            return str(no_way)
-        return None
-
     def _opened(self, arm: str, on_tick: OnTick) -> Result | None:
         opened = self.arms.grip(arm, shut=False, on_tick=on_tick)
         return None if opened.ok else opened
@@ -1603,7 +1557,7 @@ class Mover:
     def _held_otherwise(self, arm: str) -> bool:
         """Does it sit in the hand differently from how the goal was planned? Gripped off its middle, a thing tilts.
 
-        For cutlery and napkins, always yes: laid down that thin, even a fifth of a degree makes a corner touch the table.
+        For cutlery and pens, always yes: laid down that thin, even a fifth of a degree makes a corner touch the table.
         """
         if OBJECTS[self.holding[arm]].flat:
             return True
@@ -1613,7 +1567,7 @@ class Mover:
 
     def _notice_losses(self) -> None:
         for arm, thing in self.holding.items():
-            if thing and not self._in_hand(arm, thing):
+            if thing and self.lane in (None, arm) and not self._in_hand(arm, thing):
                 self._forget(arm)
 
     def _forget(self, arm: str) -> None:
@@ -1653,7 +1607,7 @@ class Mover:
             self._carry_over(arm, thing, spot, on_tick),
             f"; the {arm} hand is still holding the {thing}",
         )
-        if result.ok or self.arms.stopped or self.holding[arm] != thing or self._halfway:
+        if result.ok or self.arms.stopped or self.holding[arm] != thing or arm in self._halfway:
             return result
         if abs(self.eyes.bottom(thing)) > ON_TABLE:
             return result
@@ -1678,7 +1632,7 @@ class Mover:
 
         def way(planner, q):
             legs = self._way_across(planner, q, spot)
-            tipping.append(legs[-1])
+            tipping[:] = [legs[-1]]
             return legs
 
         # Things creep a little between the fingers on the way. So above the spot, look again how this one is held.
@@ -1700,7 +1654,7 @@ class Mover:
         if goal.tip and tipping and not carried.ok and not dropped():
             off = np.abs(tipping[0] - self.arms.data.qpos[self.arms.arms[arm].qpos]).max(axis=1)
             if off.argmin() > 0 and off.min() < NEARLY:
-                self._halfway = Halfway(arm, thing, tipping[0])
+                self._halfway[arm] = Halfway(arm, thing, tipping[0])
         if not carried.ok:
             if dropped():
                 self._forget(arm)
@@ -1731,8 +1685,6 @@ class Mover:
 
     def _crack(self, thing: str) -> float:
         """How much further each finger opens to let go of something light."""
-        if thing in NAPKINS:
-            return A_CRACK
         steep, thick = np.arcsin(min(abs(self.eyes.rotation(thing)[2, 2]), 1.0)), solid_size(thing)[1]
         needs = PADS * np.tan(steep) + thick / np.cos(steep) - thick
         return float(np.clip(needs / 2 + 0.001, A_CRACK, 2 * A_CRACK))

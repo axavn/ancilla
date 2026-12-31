@@ -22,8 +22,9 @@ POSITION_TOLERANCE = 0.001  # 1 mm
 ANGLE_TOLERANCE = np.radians(0.5)
 CLEARANCE = 0.02  # while travelling, keep this far from everything else
 GAP = 0.005  # and even close to a spot, keep this far from loose objects
-THIN = 0.002  # around a napkin the fingers shut completely. Planned like that, they would seem to bump into each other
+THIN = 0.002  # empty fingers shut completely. Planned like that, they would seem to bump into each other
 JOINT_MARGIN = np.radians(3)  # stay this far from every joint limit
+OUT_OF_THE_WAY = -5.0  # metres: far below the floor
 COMFORTABLE = np.radians(20)  # stop looking for a better pose once every joint has this much room
 
 
@@ -108,6 +109,11 @@ class ArmSolver:
         self.margins = model.geom_margin.copy()
         self.solid = model.geom_contype > 0
         self.inside: dict[str, str] = {}  # what stands in what: the fork in its cup
+        # While both arms are at work: tells what is in the other hand. traffic.py keeps the arms themselves apart, so
+        # plans are made as if the other one were at rest with nothing in its hand.
+        self.other_hand: Callable[[], str | None] | None = None
+        other = next(side for side in L.ARMS if side != arm)
+        self.other_arm = arm_joints(model, other), finger_joints(model, other)
         names = set(self.owner)
         self._kept = [(name, OBJECTS[name].kept_in) for name in OBJECTS if name in names]
         self._kept = [(name, cup) for name, cup in self._kept if cup in names]
@@ -140,13 +146,25 @@ class ArmSolver:
         up = position[2] + L.TABLE_HEIGHT + self.wrist_above - self.shoulder[2]
         return bool(np.hypot(max(out, 0.0), up) > self.stretch + 0.005)
 
-    def see(self, data: mujoco.MjData, target: str | None = None) -> None:
-        """Update where everything else is. The hand may come right up to the target, but not hit it."""
+    def see(self, data: mujoco.MjData, target: str | None = None, around_it: bool = False) -> None:
+        """Update where everything else is. The hand may come right up to the target, but not hit it.
+
+        While both arms are at work, plans are made as if the other one were at rest. `around_it` sees it where it is.
+        """
         fingers = self.data.qpos[self.fingers].copy()  # planned as if open, which needs the most room
         self.data.qpos[:] = data.qpos
         self.data.qpos[self.fingers] = fingers
         self.ignored[:] = False
         self.inside = {name: cup for name, cup in self._kept if stands_in(data, name, cup)}
+        if self.other_hand and not around_it:
+            self.data.qpos[self.other_arm[0]], self.data.qpos[self.other_arm[1]] = HOME, FINGERS_OPEN
+            theirs = self.other_hand()
+            for name in (
+                theirs,
+                *(name for name, its_cup in self.inside.items() if theirs and its_cup == theirs),
+            ):
+                if name:
+                    self.data.qpos[self.model.joint(f"{name}_joint").qposadr[0] + 2] = OUT_OF_THE_WAY
         # Taking one thing out of a cup, the hand comes close to the cup and to the rest of what is in it.
         cup = self.inside.get(target or "")
         with_it = [

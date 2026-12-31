@@ -55,6 +55,9 @@ class Planner:
 
     def __init__(self, solver: ArmSolver, arm: str):
         self.solver, self.arm = solver, arm
+        self.curious = (
+            True  # False while only asking whether something can be done: then nobody hears the reason
+        )
         self._ways_down: dict[tuple, list[Reach]] = {}
         self._hopeless: dict[tuple, NoPath] = {}  # what couldn't be done, for as long as nothing moves
 
@@ -186,6 +189,7 @@ class Planner:
         where there is no room for a tall book, though it never has to go there with one.
         Finding out what is in the way takes as long as the search itself. Leave out `explain` if nobody will ask.
         """
+        explain = explain and self.curious
         spot = tuple(round(float(v), 5) for v in position)
         come_from = None if begin is None else tuple(round(float(v), 3) for v in begin)
         key = (*spot, round(height, 5), round(travel, 5), closing, exact, tip, come_from)
@@ -274,6 +278,12 @@ class Planner:
         """Rise, then take the shortest way there."""
         rise = self._rise(start, travel, name)
         way = self._around(rise[-1], end)
+        if (
+            way is None
+        ):  # rising can fold an arm into a corner that it gets out of more easily from lower down
+            low = next((k for k, pose in enumerate(rise[:-1]) if self._free(pose)), None)
+            if low is not None and (way := self._around(rise[low], end)) is not None:
+                rise = rise[: low + 1]
         if way is None:
             straight = [rise[-1] + (end - rise[-1]) * t for t in np.linspace(0, 1, 20)]
             raise self._blocked(name, straight)

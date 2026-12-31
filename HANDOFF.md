@@ -3,16 +3,23 @@
 Read this first when picking the project up in a new session. It holds what the code and README don't:
 the goal, the decisions already made, the plan, and the traps. Update it at the end of every step.
 
-**Last updated:** 2026-12-29, after the first hard skills of step 8 (single forks, pens and napkins, and books that are
-stood up right on the table by both arms), and after fixing the camera that never got to the back right.
+**Last updated:** 2026-12-30, after the napkins were removed and the lamp began to work, on top of both arms working at the same time (step 9).
 
-## Where things stand (2026-12-29)
+## Where things stand (2026-12-30)
 
 - **Everything up to and including step 7 is committed and pushed** on the branch `books-and-laptop`. It is not merged into `main`,
   which still ends at step 6.
 - **The first part of step 8 and the camera and notebook fixes are committed there too, but not pushed:** the turned rack, single forks, napkins and pens, and the new way of
   standing books up (see "The turned rack" and "Pens, and books without the edge").
-- **The next hard skill has not been chosen.** Claude suggests doing the final evaluation (step 10) before another one. What is left of step 8 is in the table under "Plan" and in "The work table".
+- **Both arms work at the same time** (see "Both arms at the same time"), the napkins are gone, and the lamp works. Committed on the same branch.
+- **What the owner asked for on 2026-12-30, in this order:** the lamp, stacking and unstacking books, plugging in the charger, the tape measure, handing things over in
+  mid-air, more items on a messier desk that looks real (a plate among them), the final evaluation, and a realistic video made with Blender.
+  Everything else can wait: RL, scanned objects, cloth.
+- **The lamp** (`lamp.py`): `switch(mover, on)`. The button is a real sliding part in the physics, and `TableScene.react` turns the light on or off when it goes down.
+  It worked 9 of 9 times on three desks. **The agent has no tool for it yet.**
+- **The napkins were removed on purpose** (owner, 2026-12-30). The code is in commit 812cbc2 if they are wanted again. What this file says about them below is history.
+- **Being built, not finished:** books carried flat between both hands, to stack them. Tipping a book up while it lies on another doesn't work, because it
+  would end up standing beyond the edge of the lower one.
 - **The owner is trying the demo themselves:** `uv run python scripts/ask.py`, with `--seed 3` for another desk. If they report something
   odd, ask for the seed and what they typed. The errors in what the arms see are the same for the same seed, but the agent may choose differently.
 - **Set aside by the owner (2026-12-28):** cloth napkins with NeDO, and training on small objects. They said not to worry about it for now, so don't
@@ -21,7 +28,7 @@ stood up right on the table by both arms), and after fixing the camera that neve
   - Which hard skill gets RL? Claude suggests the charger.
   - Where does a half-full mug go at dinner? See "What step 6 settled".
   - A smaller chip bag and a 13 cm bowl, so that they fit in the bin and the tub? See "What step 5 settled".
-- **Known weak spots, worst first:** the notebook once got stuck in a hand, and so did a pencil, a full desk takes the agent 5 to 9 minutes, a full desk seldom has a free spot for a napkin or fork, a flat book on a full desk often needs something moved first, a full desk can leave no room to lay the notebook or iPad flat, and a book takes 15 to 60 seconds of planning.
+- **Known weak spots, worst first:** the notebook once got stuck in a hand, and so did a pencil, a full desk takes the agent 4 to 9 minutes, mostly planning, a full desk seldom has a free spot for a napkin or fork, a flat book on a full desk often needs something moved first, a full desk can leave no room to lay the notebook or iPad flat, and a book takes 15 to 60 seconds of planning.
 - The owner also wants more objects on the desk later (see step 11).
 
 ## The goal
@@ -82,8 +89,8 @@ They often read along on their phone, so send pictures and videos to them instea
 | 5 | The easy objects: grips worked out from shape, tested on the crowded desk | done |
 | 6 | The agent, with "study" and "dinner", first on fake arms, then on the simulated ones | done |
 | 7 | Slightly wrong perception, then measure recovery and retries | done |
-| 8 | Hard skills, one at a time; each one that works is given to the agent | single forks and napkins done, **next:** choose another |
-| 9 | Both arms moving at once, and handover in mid-air (setting down in the middle already works) | |
+| 8 | Hard skills, one at a time; each one that works is given to the agent | single forks and the lamp done, **next:** stacking books |
+| 9 | Both arms moving at once, and handover in mid-air (setting down in the middle already works) | both at once done, handover in mid-air not started |
 | 10 | All ten instructions, final evaluation, video and write-up | |
 | 11 | After the demo: real scanned objects in the scene, then a skill learned from real data | |
 
@@ -427,6 +434,36 @@ Found while filming the demo: in 4 of 5 runs the agent sent the camera to `back_
   With the final code: step 7 (550 to 599) 35 of 36 within three tries, 14 refused, no wrong claims. Next: agent `--first 1330`, eyes `--first 600`, cutlery `--first 292`.
 - `outputs/demo.mp4` is the demo film, made with `ask.py --save` on desks 3, 3 and 4 **before** this fix.
 
+### Both arms at the same time (2026-12-29)
+
+Asked for by the owner. Their idea: an arm avoids the middle while the other one is there, and each arm gets its next job when it is done.
+
+- **How it works** (`traffic.py`, `together.py`). `Together.do(moves)` deals out a list. Each arm's job runs in a thread of its own, but
+  only one thread ever runs, and all of them wait for the same tick. So the same start gives the same result.
+- **The first claim wins.** The whole move is turned into balls that cover the arm and its load (`Sweep`). An arm only starts if these stay 3 cm clear of
+  all that the other still has to sweep. What lies behind the other arm is free again.
+- **The agent's `move` tool takes a list now.** Asking the language model after each move would cost seconds each time.
+- **Order:** same thing or same spot stays in order. What goes in front of the person may not jump the queue, because books need room there.
+- **Alone, as before (`Mover.put`):** flat books, the row, the laptop, napkins, and whatever went wrong once.
+- **What only showed up on a full desk with the agent** (start 1330), after all the short tests had passed:
+  - An arm waited forever for one that stood still with something in its hand. Now it plans around an arm that stands still, and gives
+    up if that fails. No wait lasts longer than 2 minutes.
+  - When both waited for each other, the hand that had just laid the iPad down gave in and stayed there. Same cure.
+  - An arm couldn't leave the back left corner, because rising straight up folded it. Now it leaves from lower down
+    if there is no way from the top (`Planner._across`). That one was older than the two arms.
+  - With these three, the agent's dinner list there went from 5 of 11 moves to 11 of 11.
+- **MuJoCo's `mj_geomDistance` answers 0 for some meshes that are 4 to 8 cm apart.** Don't trust it alone (`check_together.py`).
+- **Measured with `check_together.py`,** same list and order, against arms that take turns. Six desks with the final code (120 to 125): 628 s instead of 820, 37 of 42
+  moves instead of 36, no contact, never closer than 1.3 cm (over 5 cm on five of the six), no wrong claims. Twelve desks before the three
+  fixes above (100 to 111): 1692 s instead of 2051, 75 of 84 instead of 76, no contact. So about a fifth less time, between 6 and 47% from desk to desk. Next: `--first 130`.
+- **The agent, final code unless it says otherwise:** 5 of 5 on a full desk with the simulated arms (1330, the desk these faults were fixed on). Before the fixes, 16 of 16
+  (fake, 1330 to 1337) and 6 of 6 (simulated, 1330 to 1332). One flaw in the 5: it said the napkin was there, but it lay just off its spot. Next: `--first 1340`.
+- **All the older checks are OK with the final code.** Step 7 (600 to 649): 41 of 41 within three tries, 9 refused. `check_cutlery.py` from 292: OK, napkins 7 of 7.
+  Next: eyes `--first 650`, cutlery `--first 300`.
+- **The clock gains next to nothing.** The simulation stands still while an arm plans, and planning takes about as long as moving. So the
+  live demo doesn't get faster, only a film or a real robot. Planning the next move while the arms are moving is the thing to do next.
+- **Why the gain isn't half:** up to half of the time goes into moves that need both arms anyway, such as books, and the rest is often on one side of the table.
+
 ### Step 4: what was known before it started
 
 - **What to find out:** does everything fit, with room for a hand, and can an arm still reach it all? If not, change
@@ -475,7 +512,7 @@ books, tape measure, charger. The table stands flush against a wall.
 - Take one pencil or pen, fork, spoon or knife out of its cup: works since 2026-12-28, and so does moving the whole cup.
 - One napkin off the stack, laid down flat: works since 2026-12-28 with stiff napkins, pinched by an edge and not **by its corner**, as the owner
   had asked (2026-12-25). Real cloth is still open, see below.
-- Turn on the lamp.
+- Turn on the lamp: works since 2026-12-30.
 - Measure something with the tape measure when asked. Idea: a sliding tape on a spring, one hand holding the
   case and the other pulling the tab, with the reading taken from the slide. It must be the tape's own reading,
   not the simulator's exact size, or the skill is fake.
@@ -574,7 +611,7 @@ processor. PyTorch and Stable-Baselines3 are **not installed yet**; add them whe
 
 ## Check that everything still works
 
-    uv run pytest                              # 361 tests, about 32 minutes; or in six parts, see below
+    uv run pytest                              # 358 tests, about 40 minutes; or in six parts, see below
     uv run python scripts/check_reach.py       # step 1, 15 s
     uv run python scripts/check_reach.py --desk # step 4, 20 s
     uv run python scripts/check_moves.py       # step 2, 30 s
@@ -583,10 +620,11 @@ processor. PyTorch and Stable-Baselines3 are **not installed yet**; add them whe
     uv run python scripts/check_grips.py       # step 5, 30 s; also with --desk (a minute) and --flat (seven minutes, or --tries 1)
     uv run python scripts/check_agent.py       # step 6, a minute; also --sim and --full (both together: 6 minutes). Uses the owner's plan
     uv run python scripts/check_eyes.py        # step 7, two minutes; --off 8 --turned 4 for larger errors
-    uv run python scripts/check_cutlery.py     # step 8, two minutes: cutlery, pens and a napkin, one at a time
+    uv run python scripts/check_cutlery.py     # step 8, two minutes: cutlery and pens, one at a time
+    uv run python scripts/check_together.py    # step 9, four minutes for 3 desks; both arms at once against taking turns
     uv run python scripts/check_containers.py  # several things in the tub and bin, a minute
 
-All tests in six parts at once, about 6 minutes, in Git Bash from the project folder (results in `outputs/tests/`, not in git):
+All tests in six parts at once, about 8 minutes, in Git Bash from the project folder (results in `outputs/tests/`, not in git):
 
     mkdir -p outputs/tests; P=.venv/Scripts/python.exe
     $P -m pytest --collect-only -q -p no:cacheprovider | grep "::" | tr -d '\r' > outputs/tests/ids.txt

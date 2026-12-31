@@ -26,7 +26,7 @@ import numpy as np
 
 from ancilla import layout as L
 from ancilla.agent import Agent, Move, Reply
-from ancilla.desk import FakeDesk, Outcome, Seen
+from ancilla.desk import FakeDesk, Moves, OnDone, Outcome, Seen
 from ancilla.scene import TableScene, hide_collision_shapes, lived_in_desk
 from ancilla.simdesk import SimDesk
 
@@ -62,6 +62,9 @@ class OnMainThread:
 
     def put(self, thing: str, spot: str) -> Outcome:
         return self._ask(self.desk.put, thing, spot)
+
+    def put_all(self, moves: Moves, on_done: OnDone = None) -> list[Outcome]:
+        return self._ask(self.desk.put_all, moves, on_done)
 
     def do_next(self) -> bool:
         """Carry out one waiting command, if there is one."""
@@ -187,38 +190,38 @@ def save(env: TableScene, words: str) -> None:
     from PIL import Image, ImageDraw, ImageFont
 
     OUTPUTS.mkdir(exist_ok=True)
-    path, font, line, ticks = OUTPUTS / "agent.mp4", ImageFont.load_default(20), "", 0
+    path, font, failed, ticks = OUTPUTS / "agent.mp4", ImageFont.load_default(20), "", 0
 
     def frame() -> np.ndarray:
         picture = Image.fromarray(np.ascontiguousarray(env.picture("user", 960, 608)))
         drawing = ImageDraw.Draw(picture)
         drawing.rectangle((0, 0, 960, 62), fill="#1b1f24")
         drawing.text((14, 6), f'"{words}"', font=font, fill="white")
-        drawing.text((14, 33), line, font=font, fill="#9fd3a8")
+        drawing.text(
+            (14, 33), failed or desk.together.doing(), font=font, fill="#f0b27a" if failed else "#9fd3a8"
+        )
         return np.asarray(picture)
 
+    def film() -> None:
+        nonlocal ticks
+        ticks += 1
+        if ticks % (2 * SPEED_UP) == 0:
+            video.append_data(frame())
+
+    def done(move: Move) -> None:
+        nonlocal failed
+        show_move(move)
+        if not move.outcome.ok:
+            failed = move.outcome.reason
+            for _ in range(40):  # time to read what went wrong
+                video.append_data(frame())
+            failed = ""
+
+    desk = SimDesk(env, film)
     with imageio.get_writer(path, fps=25, macro_block_size=16) as video:
 
-        def film() -> None:
-            nonlocal ticks
-            ticks += 1
-            if ticks % (2 * SPEED_UP) == 0:
-                video.append_data(frame())
-
-        class Filmed(SimDesk):
-            def put(self, thing: str, spot: str) -> Outcome:
-                nonlocal line
-                line = f"{thing} -> {spot}"
-                outcome = super().put(thing, spot)
-                line = outcome.reason
-                for _ in range(1 if outcome.ok else 40):  # time to read what went wrong
-                    video.append_data(frame())
-                return outcome
-
-        desk = Filmed(env, film)
-
         async def ask() -> Reply:
-            async with Agent(desk, on_move=show_move) as agent:
+            async with Agent(desk, on_move=done) as agent:
                 reply = await agent.say(words)
 
                 def ending() -> None:

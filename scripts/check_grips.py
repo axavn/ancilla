@@ -27,7 +27,7 @@ from ancilla.scene import TableScene, lived_in_desk
 
 HOLD = 5.0  # seconds
 SLID = 0.005  # further than this in the fingers while it is held up counts as slipping
-# Cutlery and napkins aren't taken from above like the rest: see check_cutlery.py.
+# Cutlery and pens aren't taken from above like the rest: see check_cutlery.py.
 KNOWN = tuple(name for name, kind in OBJECTS.items() if grips(name) and not kind.flat)
 BOOKS = tuple(name for name in KNOWN if OBJECTS[name].lies and OBJECTS[name].core > THINNEST / 2)
 OPEN_SPOTS = tuple(name for name, spot in L.SPOTS.items() if not spot.is_container)

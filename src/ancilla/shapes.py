@@ -22,6 +22,15 @@ class Shapes:
     def __init__(self, body: ET.Element, asset: ET.Element):
         self.body, self.asset, self.name, self._count = body, asset, body.get("name"), 0
 
+    def part(self, name: str, pos, axis, travel: tuple[float, float], **joint) -> "Shapes":
+        """A piece that slides along one direction, such as a button. Its joint has the same name."""
+        body = ET.SubElement(self.body, "body", name=name, pos=fmt(pos))
+        ET.SubElement(
+            body, "joint", name=name, type="slide", axis=fmt(axis), range=fmt(travel), limited="true",
+            **{key: f"{value:g}" for key, value in joint.items()},
+        )  # fmt: skip
+        return Shapes(body, self.asset)
+
     def _geom(self, kind: str, **attributes) -> None:
         self._count += 1
         ET.SubElement(self.body, "geom", name=f"{self.name}_{kind}{self._count}", **attributes)
@@ -72,6 +81,13 @@ class Shapes:
         self.show("cylinder", size, middle, rgba=rgba, quat=quat)
         if mass is not None:
             self.collide("cylinder", size, middle, mass, quat=quat)
+
+    def light(self, name: str, pos, towards) -> None:
+        """A lamp that is off until somebody turns it on."""
+        ET.SubElement(
+            self.body, "light", name=name, pos=fmt(pos), dir=fmt(towards), active="false", cutoff="65", exponent="6",
+            diffuse="0.95 0.80 0.55", specular="0.3 0.25 0.2", attenuation="0.6 0.4 1.2",
+        )  # fmt: skip
 
     def box(self, half_size, pos, mass: float = 0.1, **look) -> None:
         """A box that is both seen and touched."""

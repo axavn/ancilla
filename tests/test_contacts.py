@@ -58,9 +58,9 @@ def test_the_planner_can_imagine_a_book_lying_exactly_level_in_another():
 
 
 def test_exactly_parallel_things_can_lie_on_top_of_each_other():
-    """The same two napkins in slightly different positions, some of which stop MuJoCo."""
-    napkin = (0.0825, 0.0825, 0.0015)
-    model, data = two_boxes(napkin, napkin)
+    """Two equal thin things in slightly different positions, some of which stop MuJoCo."""
+    card = (0.0825, 0.0825, 0.0015)
+    model, data = two_boxes(card, card)
     rng, stopped = np.random.default_rng(1), 0
     for _ in range(3000):
         turn = rng.uniform(-0.3, 0.3) / 2

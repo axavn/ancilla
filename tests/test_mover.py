@@ -617,13 +617,12 @@ def test_neighbour_in_the_way_is_named():
         ("left", "can", "back_right", "can't reach back_right"),
         ("right", "can", "back_right", "can't reach the can"),
         ("left", "can", "the_moon", "no spot called"),
-        ("left", "napkins", "back_left", "don't know how to pick up the napkins"),
         ("left", "teapot", "back_left", "no teapot"),
         ("middle", "can", "back_left", "no middle arm"),
     ],
 )
 def test_impossible_requests_are_refused_without_touching_the_can(arm, thing, spot, words):
-    mover = new_mover(("can", "bowl", "napkins"), can=(0.36, -0.36, 0.0))
+    mover = new_mover(("can", "bowl"), can=(0.36, -0.36, 0.0))
     mover.env.place("bowl", (0.15, 0.25, 0.0))
     result = mover.move(arm, thing, spot)
     assert not result.ok

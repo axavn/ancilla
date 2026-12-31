@@ -1,11 +1,11 @@
-"""Small things: a fork, spoon or knife out of its cup, a pen or pencil out of its cup, and one napkin off the stack.
+"""Small things: a fork, spoon or knife out of its cup, and a pen or pencil out of its cup.
 
 uv run python scripts/check_cutlery.py                 8 desks, about a minute
 uv run python scripts/check_cutlery.py --tries 60 --first 100   more of them, and others
 
 With all seven loose things out there is seldom a free spot, so here it is three. On each desk, one piece of cutlery has to
 go to a random free spot. Then it lies on the table, and has to be picked up from there and go to another one. The same on
-a copy of that desk with a pen or pencil, and on a third with the top napkin, which can't be picked up again. The arms see everything slightly wrong, and may
+a copy of that desk with a pen or pencil. The arms see everything slightly wrong, and may
 try three times. The real positions decide what counts. The pieces left in the cup lean on each other, so they shift when
 one is taken out. That isn't bumping, as long as they stay in the cup.
 """
@@ -21,24 +21,24 @@ from check_pick import DISTURBED, WORKERS, judge
 from ancilla import layout as L
 from ancilla.eyes import OFF, TURNED, Eyes
 from ancilla.mover import Mover
-from ancilla.objects import NAPKINS, OBJECTS
+from ancilla.objects import OBJECTS
 from ancilla.scene import TableScene, lived_in_desk
 from ancilla.simdesk import TRIES
 
 KEPT_IN = {"cutlery": "utensil_cup", "pen": "pencil_cup"}
 IN_USE = tuple(name for name, spot in L.SPOTS.items() if not spot.put_away and not spot.is_container)
-KINDS = ("cutlery", "pen", "napkin")
+KINDS = ("cutlery", "pen")
 
 
 def attempt(job: tuple[str, int]) -> list[dict]:
-    """One thing on one desk: first from where it is kept, and then, unless it is a napkin, from the table."""
+    """One thing on one desk: first from where it is kept, and then from the table."""
     kind, seed = job
     desk = lived_in_desk(np.random.default_rng(seed), loose=3)
     env, rng = TableScene(desk, seed=seed), np.random.default_rng([11, KINDS.index(kind), seed])
-    pieces = [name for name, what in OBJECTS.items() if what.kept_in and what.kept_in == KEPT_IN.get(kind)]
-    thing = str(rng.choice(pieces)) if pieces else NAPKINS[-1]
+    pieces = [name for name, what in OBJECTS.items() if what.kept_in == KEPT_IN[kind]]
+    thing = str(rng.choice(pieces))
     mover, runs = Mover(env, Eyes(env, OFF, TURNED, seed=seed), TRIES), []
-    for again in (False, True) if pieces else (False,):
+    for again in (False, True):
         runs.append({"kind": f"{kind}, from the table" if again else kind, "seed": seed})
         runs[-1] |= one_move(env, mover, thing, free_spot(env, thing, rng))
         if not runs[-1]["there"]:
@@ -48,21 +48,20 @@ def attempt(job: tuple[str, int]) -> list[dict]:
 
 def free_spot(env: TableScene, thing: str, rng: np.random.Generator) -> str:
     """A spot with room to lay something long down, and not where the thing itself lies now."""
-    spots = [spot for spot in IN_USE if thing not in NAPKINS or "left" in L.SPOTS[spot].arms]
     gaps = {
         spot: min(
             L.off_by(spot, env.middle(o), lying=True) - OBJECTS[o].radius
             for o in env.object_names
             if o != thing or not is_kept(env, o)
         )
-        for spot in spots
+        for spot in IN_USE
     }
     free = [spot for spot, gap in gaps.items() if gap > 0.09]
     return str(rng.choice(free or [max(gaps, key=gaps.get)]))
 
 
 def is_kept(env: TableScene, thing: str) -> bool:
-    """Is it still where it is kept: in its cup, or on the stack?"""
+    """Is it still where it is kept: in its cup?"""
     return env.bottom(thing) > 0.004
 
 

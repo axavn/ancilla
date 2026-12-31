@@ -1,7 +1,7 @@
 """Finding contacts without the simulator giving up.
 
 MuJoCo 3.9.0 stops with an error when two boxes touch while they are parallel to within about a billionth of a radian: it
-then finds nine contacts and has room for eight. That happens to napkins in a stack, and when the planner imagines a book
+then finds nine contacts and has room for eight. That happens when things lie in a stack, and when the planner imagines a book
 lying exactly level on top of another one. Tilted by a hair they give eight again, so that is what happens here.
 """
 

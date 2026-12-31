@@ -9,7 +9,7 @@ import pytest
 from ancilla import layout as L
 from ancilla.arms import Arms
 from ancilla.flat import SQUARE
-from ancilla.objects import FIRST_FIVE, NAPKINS, OBJECTS, STICKS_OUT, is_book
+from ancilla.objects import FIRST_FIVE, OBJECTS, STICKS_OUT, is_book
 from ancilla.reach import ANGLE_TOLERANCE, POSITION_TOLERANCE, ArmSolver, hand_pointing, reach_spot
 from ancilla.scene import HOME, LOOSE, TableScene, lived_in_desk, random_start, room_to_start
 
@@ -51,9 +51,7 @@ def test_objects_stand_still(loose):
             position, lean = env.object_pose(name)
             if is_book(name) and name not in L.HOMES:
                 lean = OBJECTS[name].lies.misses(env.rotation(name))[0]
-            if OBJECTS[
-                name
-            ].flat:  # cutlery leans in its cup and napkins lie on their stack, and there they stay
+            if OBJECTS[name].flat:  # cutlery and pens lean in their cups, and there they stay
                 lean = np.degrees(np.arccos(min(env.rotation(name)[:, 2] @ turned[name][:, 2], 1)))
             assert lean < 1, f"{name} leans {lean:.1f} degrees"
             assert np.linalg.norm(position - before[name]) < 0.004, f"{name} moved"
@@ -76,7 +74,7 @@ def test_things_with_a_home_face_the_right_way_there():
     env = TableScene(seed=0)
     for name in L.HOMES:
         kind = OBJECTS[name]
-        rest = kind.lies if name in NAPKINS else kind.stands
+        rest = kind.stands
         if name in ("ipad", "notebook"):  # as the rack faces
             rest = replace(rest, angled=np.degrees(L.RACK_TURN))
         lean, turned = rest.misses(env.rotation(name))

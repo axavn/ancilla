@@ -23,7 +23,7 @@ from claude_agent_sdk import (
 )
 
 from . import layout as L
-from .desk import Desk, Outcome, in_words, spots_in_words
+from .desk import Desk, Moves, Outcome, in_words, spots_in_words
 
 MODEL = "claude-opus-5-6"
 MOST_TURNS = 40  # a full desk takes about ten; this only ends a run that is going round in circles
@@ -54,6 +54,8 @@ How to decide:
 
 How to work:
 - Plan all the moves first, so that no two things need the same spot. Empty a spot before you fill it.
+- Then hand over all of them at once, as one list in that order. The two arms share them out and work at the same time, and
+  you hear how each move went when all of them are over.
 - A move can fail, and you are told why. Use the reason: move what is in the way, choose another spot, or try once
   more if something slipped. Don't repeat a move that was refused while nothing has changed. After three failures
   with the same object, leave it.
@@ -119,32 +121,51 @@ class Agent:
 
         @tool(
             "move",
-            "Have the arms move one object to one spot. It takes them a while. You are told whether it worked, and "
-            "if not, why.",
+            "Have the arms move objects, each to one spot. It takes them a while. You are told of each move whether it "
+            "worked, and if not, why.",
             {
                 "type": "object",
                 "properties": {
-                    "object": {"type": "string", "description": "its name, as `look` gives it"},
-                    "spot": {"type": "string", "enum": [*L.SPOTS, L.USUAL_PLACE]},
+                    "moves": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "object": {"type": "string", "description": "its name, as `look` gives it"},
+                                "spot": {"type": "string", "enum": [*L.SPOTS, L.USUAL_PLACE]},
+                            },
+                            "required": ["object", "spot"],
+                        },
+                    }
                 },
-                "required": ["object", "spot"],
+                "required": ["moves"],
             },
         )
         async def move(asked):
-            thing, spot = asked["object"], asked["spot"]
-            outcome = await self._do(self._put, thing, spot, self._stops)
-            done = Move(thing, spot, outcome)
-            self.moves.append(done)
-            if self.on_move:
-                self.on_move(done)
-            return self._say(f"{'Done' if outcome.ok else 'Not done'}: {outcome.reason}.")
+            moves = [(one["object"], one["spot"]) for one in asked["moves"]]
+            outcomes = await self._do(self._put_all, moves, self._stops)
+            return self._say(
+                "\n".join(
+                    f"{thing} to {spot}. {'Done' if outcome.ok else 'Not done'}: {outcome.reason}."
+                    for (thing, spot), outcome in zip(moves, outcomes, strict=True)
+                )
+            )
 
         return [look, move]
 
-    def _put(self, thing: str, spot: str, stops: int) -> Outcome:
-        if stops != self._stops:  # asked for before a stop, but only getting its turn now
-            return Outcome(False, "stopped before this move began")
-        return self.desk.put(thing, spot)
+    def _put_all(self, moves: Moves, stops: int) -> list[Outcome]:
+        def done(k: int, outcome: Outcome) -> None:
+            self.moves.append(Move(*moves[k], outcome))
+            if self.on_move:
+                self.on_move(self.moves[-1])
+
+        if stops == self._stops:
+            return self.desk.put_all(moves, done)
+        too_late = Outcome(False, "stopped before this move began")  # it only gets its turn now
+        for k in range(len(moves)):
+            done(k, too_late)
+        return [too_late] * len(moves)
 
     @staticmethod
     def _say(text: str) -> dict:

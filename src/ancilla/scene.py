@@ -165,6 +165,25 @@ class TableScene(Reads):
         furniture.lamp(self._static("lamp", *L.LAMP))
         furniture.rack(self._static("rack", *L.RACK, turn=L.RACK_TURN))
 
+    # --- the lamp -------------------------------------------------------------------------------
+
+    @property
+    def lamp_on(self) -> bool:
+        return bool(self.model.light(L.LAMP_LIGHT).active[0])
+
+    def _light_up(self, on: bool) -> None:
+        self.model.light(L.LAMP_LIGHT).active[0] = on
+        self.model.mat("bulb").emission[0] = 1.0 if on else 0.0
+
+    def react(self) -> None:
+        """What the desk does by itself, asked after every tick: the lamp goes on or off each time its button goes down."""
+        down = -self.data.joint(L.LAMP_BUTTON).qpos[0] / L.BUTTON_TRAVEL
+        if not self._button_down and down > 0.7:
+            self._button_down = True
+            self._light_up(not self.lamp_on)
+        elif down < 0.3:
+            self._button_down = False
+
     # --- starting a run -------------------------------------------------------------------------
 
     def reset(self) -> None:
@@ -173,6 +192,8 @@ class TableScene(Reads):
         Make a new Mover or Arms afterwards.
         """
         mujoco.mj_resetData(self.model, self.data)
+        self._button_down = False
+        self._light_up(False)
         for side in L.ARMS:
             for k, angle in enumerate(HOME, start=1):
                 self.data.joint(f"{side}/joint{k}").qpos = angle
@@ -265,6 +286,7 @@ ROOM = """
   </visual>
   <asset>
     <material name="wood" rgba="0.80 0.64 0.45 1" specular="0.15" shininess="0.2"/>
+    <material name="bulb" rgba="1.0 0.97 0.88 1" emission="0"/>
     <material name="walnut" rgba="0.36 0.25 0.18 1" specular="0.15" shininess="0.2"/>
     <material name="paint" rgba="0.80 0.83 0.82 1" specular="0" shininess="0"/>
     <texture name="planks" type="2d" builtin="checker" rgb1="0.46 0.43 0.40" rgb2="0.43 0.40 0.37"
