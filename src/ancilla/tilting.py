@@ -182,7 +182,9 @@ class TiltUp(TwoHands):
             fist = tilt.fist(arm, 0.0, BESIDE[-1])
             names = {str(name) for name in solver.owner[solver.loose]} - {thing}
             hits.update(name for name in names if solver.is_near(name, fist, FIST))
-        return hits
+        return {
+            name for name in hits if "/" not in name
+        }  # a hand that holds the thing now will be gone by then
 
     def _sweeps(self, tilt: Tilt) -> set[str]:
         """What the book itself would hit while it turns."""

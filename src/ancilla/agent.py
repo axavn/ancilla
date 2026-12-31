@@ -1,6 +1,6 @@
 """The language model that decides what goes where.
 
-It gets two tools, `look` and `move`, and nothing else: no files, no web, none of the owner's connected apps. So it
+It gets four tools, `look`, `move`, `switch_lamp` and `measure`, and nothing else: no files, no web, none of the owner's connected apps. So it
 can't read the answer key that it is graded with, and it can only change the desk through checks it can't skip.
 """
 
@@ -23,7 +23,7 @@ from claude_agent_sdk import (
 )
 
 from . import layout as L
-from .desk import Desk, Moves, Outcome, in_words, spots_in_words
+from .desk import STACK_SPOTS, Desk, Moves, Outcome, in_words, spots_in_words
 
 MODEL = "claude-opus-5-6"
 MOST_TURNS = 40  # a full desk takes about ten; this only ends a run that is going round in circles
@@ -49,6 +49,11 @@ How to decide:
   on its edge or face the wrong way, so if it is going to be used, have it moved to a spot, even if it is already close.
 - A thing that leaves its usual place can't be put back there yet, unless `look` says so, only on a spot. Move it if it
   is needed.
+- Books that lie flat can also be stacked, if the person asks for that. "on_" and the name of a book is the place on top of
+  it. The lower one has to lie flat already, so build a stack from the bottom up, and take it apart from the top down.
+- Something with a plug is plugged in by moving it to power_strip, and unplugged by moving it anywhere else. Do that when they
+  ask for it, or when they clearly need it.
+- The lamp can be switched on and off. Do that when they ask for it, or when they clearly need or no longer need light.
 - If what they want is so unclear that you would be guessing, ask one short question and move nothing until they
   answer. If you can make a sensible choice, make it.
 
@@ -117,7 +122,7 @@ class Agent:
     def tools(self) -> list:
         @tool("look", "See every object on the desk: what it is, the state it is in and where it is.", {})
         async def look(_):
-            return self._say(in_words(await self._do(self.desk.look)))
+            return self._say(await self._do(lambda: in_words(self.desk.look(), self.desk.lamp_on)))
 
         @tool(
             "move",
@@ -133,7 +138,10 @@ class Agent:
                             "type": "object",
                             "properties": {
                                 "object": {"type": "string", "description": "its name, as `look` gives it"},
-                                "spot": {"type": "string", "enum": [*L.SPOTS, L.USUAL_PLACE]},
+                                "spot": {
+                                    "type": "string",
+                                    "enum": [*L.SPOTS, L.USUAL_PLACE, L.POWER, *STACK_SPOTS],
+                                },
                             },
                             "required": ["object", "spot"],
                         },
@@ -152,13 +160,62 @@ class Agent:
                 )
             )
 
-        return [look, move]
+        @tool(
+            "switch_lamp",
+            "Have an arm press the button of the lamp. You are told whether it worked, and if not, why.",
+            {
+                "type": "object",
+                "properties": {"on": {"type": "boolean", "description": "true for light, false for dark"}},
+                "required": ["on"],
+            },
+        )
+        async def switch_lamp(asked):
+            on = bool(asked["on"])
+            outcome = await self._do(self._switch, on, self._stops)
+            return self._say(f"{'Done' if outcome.ok else 'Not done'}: {outcome.reason}.")
+
+        @tool(
+            "measure",
+            "Have both arms measure one object with the tape measure, from side to side or from front to back as the person "
+            "sees it. It has to stand or lie on the table, with some room around it. You are told what the tape says, or why it "
+            "didn't work.",
+            {
+                "type": "object",
+                "properties": {
+                    "object": {"type": "string"},
+                    "direction": {"type": "string", "enum": ["side to side", "front to back"]},
+                },
+                "required": ["object", "direction"],
+            },
+        )
+        async def measure(asked):
+            outcome = await self._do(self._measure, asked["object"], asked["direction"], self._stops)
+            return self._say(f"{'Done' if outcome.ok else 'Not done'}: {outcome.reason}.")
+
+        return [look, move, switch_lamp, measure]
+
+    def _switch(self, on: bool, stops: int) -> Outcome:
+        outcome = Outcome(False, "stopped before this began")
+        if stops == self._stops:
+            outcome = self.desk.switch_lamp(on)
+        self._tell(Move("lamp", "on" if on else "off", outcome))
+        return outcome
+
+    def _measure(self, thing: str, direction: str, stops: int) -> Outcome:
+        outcome = Outcome(False, "stopped before this began")
+        if stops == self._stops:
+            outcome = self.desk.measure(thing, direction)
+        self._tell(Move(thing, f"measured {direction}", outcome))
+        return outcome
+
+    def _tell(self, move: Move) -> None:
+        self.moves.append(move)
+        if self.on_move:
+            self.on_move(move)
 
     def _put_all(self, moves: Moves, stops: int) -> list[Outcome]:
         def done(k: int, outcome: Outcome) -> None:
-            self.moves.append(Move(*moves[k], outcome))
-            if self.on_move:
-                self.on_move(self.moves[-1])
+            self._tell(Move(*moves[k], outcome))
 
         if stops == self._stops:
             return self.desk.put_all(moves, done)

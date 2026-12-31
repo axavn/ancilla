@@ -71,6 +71,12 @@ class Shapes:
         look = {"material": material} if material else {"rgba": fmt(rgba)}
         self._geom("vis", type=shape, size=fmt(size), pos=fmt(pos), quat=fmt(quat), **_VISUAL, **look)
 
+    def strip(self, name: str, size, pos, rgba) -> None:
+        """Something flat with a name of its own, whose length scene.py changes while it is in use. For looks only."""
+        ET.SubElement(
+            self.body, "geom", name=name, type="box", size=fmt(size), pos=fmt(pos), rgba=fmt(rgba), **_VISUAL
+        )
+
     def rod(self, start, end, radius: float, rgba, mass: float | None = None) -> None:
         """A round stick between two points. It can only be touched if it is given a mass."""
         start, end = np.asarray(start, float), np.asarray(end, float)
@@ -86,7 +92,7 @@ class Shapes:
         """A lamp that is off until somebody turns it on."""
         ET.SubElement(
             self.body, "light", name=name, pos=fmt(pos), dir=fmt(towards), active="false", cutoff="65", exponent="6",
-            diffuse="0.95 0.80 0.55", specular="0.3 0.25 0.2", attenuation="0.6 0.4 1.2",
+            diffuse="1.6 1.25 0.75", specular="0.3 0.25 0.2", attenuation="0.6 0.4 1.2",
         )  # fmt: skip
 
     def box(self, half_size, pos, mass: float = 0.1, **look) -> None:

@@ -457,5 +457,13 @@ class Arms:
             a, b = int(contact.geom1), int(contact.geom2)
             if mine[a] != mine[b] and contact.dist < 0:
                 other = b if mine[a] else a
-                found.add(self.model.body(self.model.geom_bodyid[other]).name)
+                found.add(str(self.arms[name].solver.owner[other]))
         return sorted(found)
+
+    def presses_on(self, part: str, thing: str) -> bool:
+        """Does this part of something that is held touch that thing? The hand that holds it feels that."""
+        for contact in self.data.contact[: self.data.ncon]:
+            pair = {self.model.body(self.model.geom_bodyid[g]).name for g in (contact.geom1, contact.geom2)}
+            if pair == {part, thing} and contact.dist < 0:
+                return True
+        return False

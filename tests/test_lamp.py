@@ -35,3 +35,11 @@ def test_something_on_the_switch_is_named():
     env.place("can", (*L.LAMP_SWITCH[:2], L.LAMP_SWITCH[2]))
     result = switch(Mover(env), True)
     assert not result.ok and "because of the can" in result.reason and not env.lamp_on
+
+
+def test_the_light_shows_in_pictures():
+    """It once didn't: MuJoCo had handed out a copy of the switch, which looked on while the light stayed off."""
+    env = TableScene(("mug",), seed=0)
+    dark = env.picture("user", 320, 200).astype(float)
+    env._light_up(True)
+    assert env.lamp_on and env.picture("user", 320, 200).astype(float).mean() > dark.mean() + 0.5

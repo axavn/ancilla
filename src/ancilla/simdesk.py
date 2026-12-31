@@ -6,8 +6,9 @@ from . import layout as L
 from .desk import HOME_PLACES, LAPTOP, Moves, OnDone, Outcome, Seen
 from .eyes import OFF, TURNED, Eyes
 from .grips import grips
+from .lamp import switch
 from .mover import Mover, OnTick
-from .objects import OBJECTS
+from .objects import OBJECTS, book_below
 from .scene import TableScene
 from .together import Job, Together
 
@@ -45,6 +46,12 @@ class SimDesk:
             if held == thing:
                 return f"In the {arm} hand"
         eyes = self.mover.eyes
+        if self.mover.in_both == thing:
+            return "In both hands"
+        if spot == L.POWER:
+            return "Plugged into the power_strip"
+        if lower := book_below(spot or ""):
+            return f"Lying flat on top of the {lower}"
         if self.mover.in_cup(thing):
             return f"In the {OBJECTS[thing].kept_in}"
         posture = self.mover.posture(thing)
@@ -62,6 +69,18 @@ class SimDesk:
     def put(self, thing: str, spot: str) -> Outcome:
         result = self.mover.put(thing, spot, self.on_tick)
         return Outcome(result.ok, result.reason)
+
+    def switch_lamp(self, on: bool) -> Outcome:
+        result = switch(self.mover, on, self.on_tick)
+        return Outcome(result.ok, result.reason)
+
+    def measure(self, thing: str, direction: str) -> Outcome:
+        result = self.mover.measure(thing, direction, self.on_tick)
+        return Outcome(result.ok, result.reason)
+
+    @property
+    def lamp_on(self) -> bool:
+        return self.mover.eyes.lamp_on
 
     def put_all(self, moves: Moves, on_done: OnDone = None) -> list[Outcome]:
         """Both arms work through the list, at the same time where they can."""

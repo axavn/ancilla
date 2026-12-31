@@ -9,9 +9,22 @@ import pytest
 from ancilla import layout as L
 from ancilla.arms import Arms
 from ancilla.flat import SQUARE
+from ancilla.mover import Mover
 from ancilla.objects import FIRST_FIVE, OBJECTS, STICKS_OUT, is_book
 from ancilla.reach import ANGLE_TOLERANCE, POSITION_TOLERANCE, ArmSolver, hand_pointing, reach_spot
-from ancilla.scene import HOME, LOOSE, TableScene, lived_in_desk, random_start, room_to_start
+from ancilla.scene import (
+    FILM_DESK,
+    HOME,
+    LOOSE,
+    RUBBISH,
+    TableScene,
+    film_desk,
+    left_lying,
+    lived_in_desk,
+    messy_desk,
+    random_start,
+    room_to_start,
+)
 
 GRIPPER_OPENING = 0.08
 
@@ -35,8 +48,8 @@ def test_every_object_is_somewhere():
     assert set(L.HOMES) < set(desk) and len(desk) == len(L.HOMES) + 7
 
 
-# Together these four hold every object there is, a few loose ones at a time.
-@pytest.mark.parametrize("loose", [FIRST_FIVE, *(LOOSE[i::3] for i in range(3))], ids=lambda names: names[0])
+# Together these five hold every object there is, a few loose ones at a time.
+@pytest.mark.parametrize("loose", [FIRST_FIVE, *(LOOSE[i::4] for i in range(4))], ids=lambda names: names[0])
 def test_objects_stand_still(loose):
     """Left alone for 2 seconds, nothing tips, slides, sinks or jumps."""
     env = TableScene((*loose, *L.HOMES), seed=0)
@@ -166,6 +179,40 @@ def test_random_starts_do_not_overlap_and_repeat():
             for b in names[i + 1 :]:
                 gap = np.hypot(placed[a][0] - placed[b][0], placed[a][1] - placed[b][1])
                 assert gap > room_to_start(a) + room_to_start(b)
+
+
+def test_the_desk_of_the_film_stays_as_it_was_set_out():
+    env = film_desk()
+    arms = Arms(env)
+    before = {name: env.middle(name).copy() for name in env.object_names}
+    for _ in range(50):
+        arms.tick()
+    for name in FILM_DESK:
+        assert np.linalg.norm(env.middle(name) - before[name]) < 0.004, name
+    mover = Mover(env)
+    assert mover.stacking.below("calculus") == ("physics", "linear_algebra")
+
+
+def test_a_messy_desk_is_lived_in_but_nothing_touches():
+    assert set(L.USUALLY) == set(LOOSE)  # nothing was added without saying where people leave it
+    near = []
+    for seed in range(6):
+        desk = messy_desk(np.random.default_rng(seed))
+        placed = left_lying(desk, np.random.default_rng(seed))
+        assert set(placed) == set(desk) - set(L.HOMES) and len(placed) >= 9
+        assert sum(name in RUBBISH for name in desk) == 2 and 1 <= sum(is_book(name) for name in placed) <= 2
+        near += [
+            np.hypot(x - L.USUALLY[name][0], y - L.USUALLY[name][1]) < 0.15
+            for name, (x, y, _) in placed.items()
+        ]
+        env = TableScene(seed=seed)
+        loose = [name for name in env.object_names if name not in L.HOMES]
+        touching = [
+            {env.model.body(env.model.geom_bodyid[g]).name for g in contact.geom} & set(loose)
+            for contact in env.data.contact
+        ]
+        assert max(map(len, touching), default=0) < 2, "two loose things touch"
+    assert np.mean(near) > 0.6
 
 
 def test_fingers_open_sideways(env, solvers):

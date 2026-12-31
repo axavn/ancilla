@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import Protocol
 
 from . import layout as L
-from .objects import OBJECTS, is_book, lies_there, rest_at
+from .objects import OBJECTS, ON_TOP, book_below, is_book, lies_there, rest_at
 
 # What there is to know about each object besides its name. Only facts: where it belongs is for the agent to work out.
 FACTS = {
@@ -35,25 +35,47 @@ FACTS = {
     "notebook": "a notebook, 25 cm tall",
     "pencil_cup": "a cup to keep the pencil and pens in",
     "utensil_cup": "a cup to keep the clean fork, spoon and knife in",
-    "charger": "a phone charger, not plugged in",
+    "charger": "a phone charger",
     "fork": "a clean fork",
     "spoon": "a clean spoon",
     "knife": "a clean table knife",
     "pencil": "a sharp pencil",
     "blue_pen": "a blue pen",
     "red_pen": "a red pen",
+    "plate": "a clean, empty plate",
+    "phone": "a phone",
+    "sticky_notes": "a pad of sticky notes",
+    "stapler": "a stapler",
+    "remote": "a TV remote",
+    "wallet": "a wallet",
+    "earbuds": "wireless earbuds in their case",
+    "lip_balm": "a stick of lip balm",
+    "glasses": "reading glasses, folded",
+    "paper_ball": "a crumpled sheet of paper",
+    "wrapper": "the empty wrapper of a granola bar",
+    "apple": "an apple, not eaten yet",
+    "linear_algebra": "a linear algebra textbook, 24 cm tall",
+    "physics": "a physics textbook, 23 cm tall",
+    "calculus": "a calculus textbook, 21 cm tall",
+    "black_bowl": "a black bowl, empty and dirty",
+    "ramekin": "a small white baking dish, clean and empty",
+    "cookie_box": "an unopened box of cookies",
 }
 LAPTOP = "laptop"  # not in OBJECTS: no single hand can hold it
 LAPTOP_FACT = "a laptop, open. It takes both arms, and only fits on table_centre, table_right or usual_place"
 LAPTOP_SPOTS = (L.USUAL_PLACE, "table_centre", "table_right")
-FIXED_FACTS = {"lamp": "in the back left corner"}
+FIXED_FACTS = {
+    "lamp": "in the back left corner",
+    L.POWER: "at the right edge, near the front, with a free socket",
+}
+STACK_SPOTS = tuple(ON_TOP + thing for thing in FACTS if is_book(thing))
 
 HOME_PLACES = {
     "ipad": "in the rack",
     "notebook": "in the rack",
     "utensil_cup": "at the front left edge",
     "pencil_cup": "in the back right corner",
-    "charger": "at the front right edge",
+    "charger": "at the front right edge, not plugged in",
     "fork": "in the utensil_cup",
     "spoon": "in the utensil_cup",
     "knife": "in the utensil_cup",
@@ -93,6 +115,14 @@ class Desk(Protocol):
     def put_all(self, moves: Moves, on_done: OnDone = None) -> list[Outcome]:
         """Do a whole list, at the same time where possible, and call `on_done` with the number of each as it ends."""
 
+    def switch_lamp(self, on: bool) -> Outcome: ...
+
+    def measure(self, thing: str, direction: str) -> Outcome:
+        """How long something is in this direction, "side to side" or "front to back", as the person sees it."""
+
+    @property
+    def lamp_on(self) -> bool: ...
+
     def stop(self) -> None:
         """Freeze at once. May be called while `put` or `put_all` is still busy."""
 
@@ -106,7 +136,7 @@ def is_small(thing: str) -> bool:
     return thing != LAPTOP and OBJECTS[thing].radius <= L.SMALL
 
 
-def in_words(seen: list[Seen]) -> str:
+def in_words(seen: list[Seen], lamp_on: bool = False) -> str:
     """What is on the desk, as text for the agent."""
     lines = []
     for thing in seen:
@@ -117,7 +147,10 @@ def in_words(seen: list[Seen]) -> str:
         lines.append(
             f"- {thing.name}: {LAPTOP_FACT if thing.name == LAPTOP else FACTS[thing.name]}. {thing.where}.{size}{stuck}"
         )
-    lines += [f"- {name}: {where}. Always stays there." for name, where in FIXED_FACTS.items()]
+    lit = {"lamp": f", switched {'on' if lamp_on else 'off'}"}
+    lines += [
+        f"- {name}: {where}{lit.get(name, '')}. Always stays there." for name, where in FIXED_FACTS.items()
+    ]
     return "\n".join(lines)
 
 
@@ -167,7 +200,7 @@ class FakeDesk:
         self.on[LAPTOP] = L.USUAL_PLACE
         self.moved: set[str] = set()
         self.trouble = {thing: list(reasons) for thing, reasons in (trouble or {}).items()}
-        self.stopped = False
+        self.stopped = self.lamp_on = False
 
     def look(self) -> list[Seen]:
         return [Seen(thing, self._where(thing, spot), spot) for thing, spot in self.on.items()]
@@ -175,6 +208,10 @@ class FakeDesk:
     def _where(self, thing: str, spot: str | None) -> str:
         if thing == LAPTOP:
             return "In its usual place, towards the right" if spot == L.USUAL_PLACE else f"On {spot}"
+        if spot == L.POWER:
+            return "Plugged into the power_strip"
+        if lower := book_below(spot or ""):
+            return f"Lying flat on top of the {lower}"
         if spot:
             kind, rest = OBJECTS[thing], rest_at(thing, spot)
             if not kind.lies or rest is None:
@@ -201,6 +238,10 @@ class FakeDesk:
         self.on[thing] = spot
         if spot == L.USUAL_PLACE:
             return Outcome(True, f"the {thing} is in its usual place")
+        if spot == L.POWER:
+            return Outcome(True, f"the {thing} is plugged in")
+        if lower := book_below(spot):
+            return Outcome(True, f"the {thing} is on top of the {lower}")
         return Outcome(True, f"the {thing} is {'in the' if L.SPOTS[spot].is_container else 'on'} {spot}")
 
     def put_all(self, moves: Moves, on_done: OnDone = None) -> list[Outcome]:
@@ -211,7 +252,46 @@ class FakeDesk:
                 on_done(k, outcomes[-1])
         return outcomes
 
+    def switch_lamp(self, on: bool) -> Outcome:
+        if self.stopped:
+            return Outcome(False, "stopped: the arms are frozen until someone resumes them")
+        self.lamp_on = on
+        return Outcome(True, f"the lamp is {'on' if on else 'off'}")
+
+    def measure(self, thing: str, direction: str) -> Outcome:
+        """Always 12.3 cm. These arms have nothing to measure with, and the agent only has to pass it on."""
+        if self.stopped:
+            return Outcome(False, "stopped: the arms are frozen until someone resumes them")
+        for name in ("tape_measure", thing):
+            if name not in self.on:
+                return Outcome(False, f"there is no {name} on the table")
+        return Outcome(True, f"the {thing} is 12.3 cm from {direction}")
+
+    def _lies_flat(self, book: str) -> bool:
+        return "lying flat" in self._where(book, self.on[book]).lower()
+
+    def _no_stack(self, thing: str, lower: str) -> str | None:
+        """Why this book can't be put on top of that one."""
+        if thing == LAPTOP or thing in OBJECTS and not is_book(thing):
+            return f"only books can be stacked, and the {thing} isn't one"
+        if missing := next((name for name in (thing, lower) if name not in self.on), None):
+            return f"there is no {missing} on the table"
+        if thing == lower:
+            return f"the {thing} can't lie on itself"
+        for book in (thing, lower):
+            if not self._lies_flat(book):
+                return (
+                    f"the {book} isn't lying flat. Books are stacked lying flat, so it has to be laid down "
+                    "in front of the person first"
+                )
+        on_it = next((name for name, place in self.on.items() if place == ON_TOP + lower), None)
+        return f"the {on_it} is already lying on the {lower}" if on_it not in (None, thing) else None
+
     def _problem(self, thing: str, spot: str) -> str | None:
+        if on_it := next((name for name, place in self.on.items() if place == ON_TOP + thing), None):
+            return f"the {on_it} is lying on the {thing} and has to be moved first"
+        if lower := book_below(spot):
+            return self._no_stack(thing, lower)
         if thing == LAPTOP:
             if spot not in LAPTOP_SPOTS:
                 return "the laptop only fits on table_centre, table_right or usual_place"
@@ -225,6 +305,10 @@ class FakeDesk:
                     f"there is no room for the laptop there because of the {' and the '.join(sorted(others))}"
                 )
             return None
+        if spot == L.POWER:
+            return (
+                None if thing == L.CHARGER else f"the {thing} has no plug, so it can't go in the power strip"
+            )
         if spot == L.USUAL_PLACE:
             return "only the laptop can be put back in its usual place"
         if spot not in L.SPOTS:

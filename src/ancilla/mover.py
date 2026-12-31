@@ -28,10 +28,14 @@ from .flat import (
     push,
 )
 from .grips import Grip, grips, level_grip, lowest, solid_size
-from .objects import OBJECTS, STICKS_OUT, Rest, is_book, lies_there, rest_at
+from .measuring import Measuring
+from .objects import OBJECTS, ON_TOP, STICKS_OUT, Rest, is_book, lies_there, rest_at
+from .passing import Passing
 from .paths import TRAVEL_HEIGHT, Closing, Legs, NoPath
+from .plugging import Plugging
 from .reach import Tip, hand_down, stands_in
 from .scene import HOME, TableScene
+from .stacking import Stacking
 from .tilting import TiltUp
 from .traffic import Sweep
 from .upright import HOLDS, OnEdge, Swing, reach_for, swings
@@ -110,6 +114,10 @@ class Mover:
         self.eyes = self.arms.eyes  # everything here is judged by what these see. Only tests look at `env`
         self.both = BothHands(self.arms)
         self.tilter = TiltUp(self.arms)
+        self.stacking = Stacking(self)
+        self.plugging = Plugging(self)
+        self.measuring = Measuring(self)
+        self.passing = Passing(self)
         self.holding: dict[str, str | None] = dict.fromkeys(L.ARMS)
         self._grip: Grip | None = None  # the grip chosen for the object about to be picked up
         self._exact = False  # must the hand be turned just so, or is half a turn further as good?
@@ -126,8 +134,8 @@ class Mover:
     def move(self, arm: str, thing: str, spot: str, on_tick: OnTick = None) -> Result:
         """Pick an object up, put it on a spot, and check that it is there."""
         began = self.arms.data.time
-        if self.both.carrying or thing == LAPTOP:
-            return Result(False, self._both_busy() if self.both.carrying else "the laptop takes both arms")
+        if self.in_both or thing == LAPTOP:
+            return Result(False, self._both_busy() if self.in_both else "the laptop takes both arms")
 
         def once() -> Result:
             return (
@@ -159,6 +167,7 @@ class Mover:
         with self.arms.command():
             result = self._undo_halfway(on_tick) or self._keep_trying(once)
         reason = re.sub(r"\bclearing_\d+\b", "the clear patch in front", result.reason)  # a name of our own
+        reason = reason.replace(L.AT_SOCKET, "the place in front of the socket")
         return Result(result.ok, reason, result.error, self.arms.data.time - began)
 
     def extra(self, once: Callable[[], Result], on_tick: OnTick = None) -> Result:
@@ -172,7 +181,7 @@ class Mover:
         """Is this hand free for something else? None if it is."""
         if self.arms.stopped:
             return Result(False, "stopped: the arms are frozen until someone resumes them")
-        if self.both.carrying:
+        if self.in_both:
             return Result(False, self._both_busy())
         self._notice_losses()
         if held := self.holding[arm]:
@@ -241,7 +250,7 @@ class Mover:
     def look(self) -> None:
         """Look at everything again, except what is in a hand: that is felt, not seen."""
         self._notice_losses()
-        self.eyes.look(but=(*self.holding.values(), LAPTOP if self.both.carrying else None))
+        self.eyes.look(but=(*self.holding.values(), self.in_both))
 
     def _undo_halfway(self, on_tick: OnTick) -> Result | None:
         """After a stop in the middle of tipping a book: tip it back first. None if all is normal again.
@@ -249,14 +258,15 @@ class Mover:
         No other plan can begin with a tilted hand, and letting go there would drop the book. The way it came is known to
         be clear, so the arm goes back along that.
         """
-        if self.arms.stopped or self.both.carrying:
+        if self.arms.stopped or self.in_both:
             return None  # whoever is next says so
         if self.tilter.carrying:
             if problem := self.tilter.lay_back(on_tick):
                 return problem
             self._wait_until_still(self.tilter.thing, on_tick)
-        if problem := self.both.step_away(on_tick) or self.tilter.step_away(on_tick):
-            return problem
+        for hands in (self.both, self.stacking.hands, self.tilter, self.measuring, self.passing):
+            if problem := hands.step_away(on_tick):
+                return problem
         for half in list(self._halfway.values()):
             if problem := self._tip_back(half, on_tick):
                 return problem
@@ -298,21 +308,39 @@ class Mover:
                 return Result(False, f"the {arm} hand is still holding the {held}, and the laptop takes both")
         if self.arms.stopped:
             return Result(False, "stopped: the arms are frozen until someone resumes them")
-        if not self.both.carrying:
-            for arm in L.ARMS:  # out of the way first, or the arms would count as obstacles for each other
-                if problem := self._opened(arm, on_tick):
-                    return problem
-                if not (rested := self.arms.go_home(arm, on_tick)).ok:
-                    return rested
-        return self.both.move(spot, on_tick)
+        if self.stacking.hands.carrying:
+            return Result(False, self._both_busy())
+        problem = None if self.both.carrying else self.both_ready(on_tick)
+        return problem or self.both.move(spot, on_tick)
 
-    @staticmethod
-    def _both_busy() -> str:
-        return "both hands are still holding the laptop. Put that somewhere first"
+    def measure(self, thing: str, direction: str, on_tick: OnTick = None) -> Result:
+        """How long something is, read off the tape measure. The answer is in the reason."""
+        result = self.extra(lambda: self.measuring.measure(thing, direction, on_tick), on_tick)
+        return replace(result, reason=result.reason.replace(L.MEASURING, "the place beside it"))
+
+    def both_ready(self, on_tick: OnTick) -> Result | None:
+        """Open both hands and send them home, or the arms would count as obstacles for each other. None once they are."""
+        for arm in L.ARMS:
+            if problem := self._opened(arm, on_tick):
+                return problem
+            if not (rested := self.arms.go_home(arm, on_tick)).ok:
+                return rested
+        return None
+
+    @property
+    def in_both(self) -> str | None:
+        """What both hands are holding between them, after a stop on the way."""
+        return next((hands.thing for hands in (self.both, self.stacking.hands) if hands.carrying), None)
+
+    def _both_busy(self) -> str:
+        return f"both hands are still holding the {self.in_both}. Put that somewhere first"
 
     def _put(self, thing: str, spot: str, on_tick: OnTick) -> Result:
-        if self.both.carrying:
+        if self.in_both not in (None, thing):
             return Result(False, self._both_busy())
+        self._notice_losses()
+        if done := self.stacking.move(thing, spot, on_tick) or self.plugging.move(thing, spot, on_tick):
+            return done
         if thing not in self.eyes.object_names or spot not in L.SPOTS:
             return self._refusal(L.ARMS[0], thing, spot) or Result(False, f"there is no spot called {spot}")
         self._notice_losses()
@@ -356,7 +384,17 @@ class Mover:
                 continue
             for middle in L.PASSING:
                 if self._refused(giver, thing, middle, on_tick) is None:
-                    passed = self._pick(giver, thing, on_tick) or self._place(giver, thing, middle, on_tick)
+                    if picked := self._pick(giver, thing, on_tick):
+                        return picked
+                    if self.passing.suits(thing):
+                        goal = self._goal
+                        passed = self.passing.pass_on(giver, taker, thing, spot, on_tick)
+                        if passed is None:
+                            return self._place(taker, thing, spot, on_tick)
+                        if self.arms.stopped or self.holding[giver] != thing:
+                            return passed
+                        self._goal = goal
+                    passed = self._place(giver, thing, middle, on_tick)
                     if not passed.ok:
                         return passed
                     return (
@@ -699,6 +737,12 @@ class Mover:
         turned = hand_down(0.0) @ self.arms.arms[arm].solver.held_turn
         return max(0.0, -lowest(thing, turned) - OBJECTS[thing].height * self._upside_down(arm))
 
+    def _sags(self, arm: str, thing: str, goal: Goal) -> float:
+        """How far the lowest end of something held level would be in the table there. Held near one end, the other one sags."""
+        solver, hand = self.arms.arms[arm].solver, hand_down(goal.closing[0])
+        middle = goal.point[2] + goal.height + (hand @ solver.held_offset)[2]
+        return max(0.0, SET_DOWN_GAP - float(middle + lowest(thing, hand @ solver.held_turn)))
+
     def _held_level(self, arm: str) -> bool:
         """Is it cutlery that was picked up lying, and so hangs level under the hand?"""
         return (
@@ -735,7 +779,8 @@ class Mover:
                 if (flat @ self.arms.arms[arm].solver.held_turn.T)[
                     2, 2
                 ] < 0:  # the hand would still point down
-                    goals.append(self._hand_for(arm, lying + (0, 0, gap), flat, 0.0))
+                    goal = self._hand_for(arm, lying + (0, 0, gap), flat, 0.0)
+                    goals.append(replace(goal, height=goal.height + self._sags(arm, thing, goal)))
                 continue
             if kind.kept_in and (lean := self._leans_aside(arm, axis, flat)):
                 # It leaned in its cup, and so it leans in the hand. Tipped over straight ahead, it would end up askew.
@@ -1530,7 +1575,8 @@ class Mover:
         lifted = self.arms.follow(
             arm, "just above the table", lambda planner, q: planner.lift_by(q, LET_HANG), on_tick
         )
-        if not self._in_hand(arm, thing):
+        # It may hang steeper than worked out. So what counts is that the fingers are still around it.
+        if thing not in self.arms.pinching(arm):
             self._forget(arm)
             return Result(False, f"the {thing} slipped out of the {arm} hand")
         self._now_holding(arm, thing)
@@ -1707,6 +1753,10 @@ class Mover:
         self._notice_losses()
         if thing in self.holding.values():
             return None
+        if lower := self.stacking.lies_on(thing):
+            return ON_TOP + lower
+        if thing == L.CHARGER and self.eyes.plugged_in:
+            return L.POWER
         return next((spot for spot in L.SPOTS if self._check(thing, spot).ok), None)
 
     def posture(self, thing: str) -> str | None:

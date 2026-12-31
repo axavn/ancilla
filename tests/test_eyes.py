@@ -5,9 +5,9 @@ import pytest
 
 from ancilla import layout as L
 from ancilla.arms import Result
-from ancilla.eyes import Eyes
+from ancilla.eyes import OFF, TURNED, Eyes
 from ancilla.mover import Mover
-from ancilla.scene import TableScene
+from ancilla.scene import TableScene, messy_desk
 
 START = (0.30, -0.15, 0.0)
 
@@ -191,4 +191,12 @@ def test_what_stands_in_the_rack_is_seen_in_line_with_its_slot(thing):
 def test_they_come_out_of_the_rack_although_they_are_seen_slightly_wrong(thing, spot):
     env = TableScene(tuple(L.HOMES), seed=1)
     result = Mover(env, Eyes(env, 0.004, 2.0, seed=1), 3).put(thing, spot)
+    assert result.ok, result.reason
+
+
+def test_a_plate_that_hangs_steeper_than_expected_is_still_held():
+    """The arm once thought it had slipped, looked again, and gave up on a plate that seemed to have fallen over."""
+    names = [name for name in messy_desk(np.random.default_rng(1433)) if name != "plate"]
+    env = TableScene((*names, "plate"), seed=1433, as_in_life=True)
+    result = Mover(env, Eyes(env, OFF, TURNED, seed=1433), tries=3).put("plate", "back_right")
     assert result.ok, result.reason

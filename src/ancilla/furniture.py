@@ -92,6 +92,31 @@ def lamp(s: Shapes) -> None:
     s.collide("cylinder", (0.062, 0.038), head - (0, 0, 0.017), 0.2)
 
 
+def power_strip(s: Shapes) -> None:
+    """A strip with three sockets that face the user. One of them has real holes, the other two are only pictures.
+
+    The holes are 1.5 mm wider than the pins on every side. A real socket is tighter, but has slanted edges that guide them in.
+    """
+    (depth, width, height), white = L.STRIP_SIZE, (0.93, 0.93, 0.91, 1)
+    y0, z0 = L.SOCKET[0] - L.STRIP[1], L.SOCKET[1]
+    face, deep = depth / 2, L.PINS + 0.002
+    wide, high = 0.0008 + 0.0015, 0.0032 + 0.0015  # half of each
+    s.box(((depth - deep) / 2, width / 2, height / 2), (-deep / 2, 0, height / 2), rgba=white)
+    at = face - deep / 2
+    for low, top in ((0.0, z0 - high), (z0 + high, height)):
+        s.box((deep / 2, width / 2, (top - low) / 2), (at, 0, (top + low) / 2), rgba=white)
+    left, right = y0 - 0.0064, y0 + 0.0064
+    for a, b in ((-width / 2, left - wide), (left + wide, right - wide), (right + wide, width / 2)):
+        s.box((deep / 2, (b - a) / 2, high), (at, (a + b) / 2, z0), rgba=white)
+    for y in (y0 - 0.07, y0 - 0.14):
+        for pin in (-0.0064, 0.0064):
+            s.show("box", (0.0003, 0.0011, 0.0042), (face, y + pin, z0), rgba=BLACK)
+    s.show(
+        "box", (0.004, 0.009, 0.0008), (0.0, width / 2 - 0.018, height), material="power"
+    )  # glows while in use
+    s.rod((-0.02, width / 2 - 0.01, 0.004), (L.WALL_X - L.STRIP[0], width / 2 + 0.012, 0.004), 0.0035, white)
+
+
 def rack(s: Shapes) -> None:
     """Two slots a little wider than the iPad and the notebook."""
     from .objects import IPAD, NOTEBOOK

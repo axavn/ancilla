@@ -11,7 +11,7 @@ from ancilla.eyes import Eyes
 from ancilla.flat import Lying, Shove
 from ancilla.mover import Mover
 from ancilla.objects import OBJECTS
-from ancilla.scene import TableScene, lived_in_desk
+from ancilla.scene import TableScene
 
 
 def flat(thing: str, x: float, y: float, askew: float, *others: str) -> TableScene:
@@ -46,7 +46,16 @@ def test_a_flat_book_goes_into_the_row(thing, x, y, askew):
 
 
 def test_what_is_in_the_way_is_named_before_the_book_is_touched():
-    env = TableScene(lived_in_desk(np.random.default_rng(31), loose=5), seed=31)
+    others = {
+        "gum": (0.234, 0.323, -9),
+        "calculator": (0.191, -0.182, -173),
+        "camera": (0.202, 0.114, -40),
+    }
+    env = TableScene(("textbook", "cookbook", *others, *L.HOMES), seed=31)
+    for book, x, y, askew in (("textbook", 0.399, -0.482, -7), ("cookbook", 0.399, 0.11, 11.5)):
+        env.lay(book, (x, y, 0.001), replace(OBJECTS[book].lies, angled=askew))
+    for name, (x, y, turn) in others.items():
+        env.place(name, (x, y, 0.001), np.radians(turn))
     before = env.object_pose("textbook")[0].copy()
     result = Mover(env).put("textbook", "back_left")
     assert not result.ok and "because of the calculator" in result.reason, result.reason

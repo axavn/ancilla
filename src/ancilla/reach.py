@@ -77,6 +77,13 @@ def hands_down(closing: tuple[float, ...] | None = None) -> list[np.ndarray]:
     return [hand_down(angle) for angle in (EVERY_WAY if closing is None else closing)]
 
 
+def owner_of(model: mujoco.MjModel, geom: int) -> str:
+    """The name of the thing this shape is part of. A tape measure and its hook are one thing, although they can move apart."""
+    body = model.geom_bodyid[geom]
+    root = model.body_rootid[body]
+    return model.body(root if model.body_dofnum[root] == 6 else body).name
+
+
 @dataclass
 class Reach:
     joints: np.ndarray
@@ -101,7 +108,7 @@ class ArmSolver:
             self.data.qpos[arm_joints(model, side)] = HOME
             self.data.qpos[finger_joints(model, side)] = FINGERS_OPEN
         self._measure_stretch(f"{arm}/link2", f"{arm}/link6")
-        self.owner = np.array([model.body(model.geom_bodyid[g]).name for g in range(model.ngeom)])
+        self.owner = np.array([owner_of(model, g) for g in range(model.ngeom)])
         hand = {f"{arm}/{part}" for part in ("hand", "left_finger", "right_finger")}
         self.arm_geoms = np.array([n.startswith(f"{arm}/") for n in self.owner])
         self.hand_geoms = np.array([n in hand for n in self.owner])
@@ -109,6 +116,9 @@ class ArmSolver:
         self.margins = model.geom_margin.copy()
         self.solid = model.geom_contype > 0
         self.inside: dict[str, str] = {}  # what stands in what: the fork in its cup
+        self.firm = np.zeros(
+            len(self.owner), bool
+        )  # loose things that serve as the table for now: see stand_on()
         # While both arms are at work: tells what is in the other hand. traffic.py keeps the arms themselves apart, so
         # plans are made as if the other one were at rest with nothing in its hand.
         self.other_hand: Callable[[], str | None] | None = None
@@ -179,6 +189,10 @@ class ArmSolver:
             self.owner, [name for name, its_cup in self.inside.items() if its_cup in taken]
         )
 
+    def stand_on(self, *names: str) -> None:
+        """From now on, something is taken off these or put down on them. So the hand may come as close to them as to the table."""
+        self.firm = np.isin(self.owner, names)
+
     def situation(self) -> tuple:
         """Everything that decides what this arm can reach right now. Equal means that nothing has changed."""
         qpos = self.data.qpos.copy()
@@ -192,6 +206,7 @@ class ArmSolver:
             qpos.round(6).tobytes(),
             self.ignored.tobytes(),
             self.target.tobytes(),
+            self.firm.tobytes(),
             self.held.tobytes(),
             held,
         )
@@ -360,9 +375,9 @@ class ArmSolver:
         """Arm shapes to start solving from."""
         return self._guesses(position, every_turn=True)
 
-    def solve(self, start: np.ndarray, position, rotation: np.ndarray) -> Reach | None:
+    def solve(self, start: np.ndarray, position, rotation: np.ndarray, exact: bool = False) -> Reach | None:
         """One arm shape that puts the hand exactly there, found from this starting shape. Bumps aren't checked."""
-        return self._descend(start, np.asarray(position) + (0, 0, L.TABLE_HEIGHT), rotation)
+        return self._descend(start, np.asarray(position) + (0, 0, L.TABLE_HEIGHT), rotation, exact)
 
     @contextmanager
     def empty_handed(self):
@@ -462,7 +477,7 @@ class ArmSolver:
                 room = 0.0
             else:
                 other = b if self.mine[a] else a
-                if self.target[other]:
+                if self.target[other] or self.firm[other]:
                     room = clearance  # right up to it at the end, but not brushing past it on the way
                 else:
                     room = max(clearance, GAP) if self.loose[other] else clearance

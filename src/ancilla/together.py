@@ -269,7 +269,8 @@ class Together:
 
     def _takes_both(self, job: Job) -> bool:
         thing, eyes = job.thing, self.mover.eyes
-        if job.alone or thing not in eyes.object_names or job.spot not in L.SPOTS:
+        unplug = thing == L.CHARGER and eyes.plugged_in
+        if job.alone or unplug or thing not in eyes.object_names or job.spot not in L.SPOTS:
             return True
         row = bool(L.SPOTS[job.spot].row)
         return is_book(thing) and (row or not self.mover._standing(thing)) or thing == LAPTOP

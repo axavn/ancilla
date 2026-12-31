@@ -46,7 +46,7 @@ def attempt(job: tuple[str, int]) -> list[dict]:
     return runs
 
 
-def free_spot(env: TableScene, thing: str, rng: np.random.Generator) -> str:
+def free_spot(env: TableScene, thing: str, rng: np.random.Generator, spots=IN_USE) -> str:
     """A spot with room to lay something long down, and not where the thing itself lies now."""
     gaps = {
         spot: min(
@@ -54,7 +54,7 @@ def free_spot(env: TableScene, thing: str, rng: np.random.Generator) -> str:
             for o in env.object_names
             if o != thing or not is_kept(env, o)
         )
-        for spot in IN_USE
+        for spot in spots
     }
     free = [spot for spot, gap in gaps.items() if gap > 0.09]
     return str(rng.choice(free or [max(gaps, key=gaps.get)]))

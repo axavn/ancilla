@@ -25,7 +25,7 @@ def portrait(name: str) -> Image.Image:
         (x, y), size = STAGE, max(2 * OBJECTS[name].radius, OBJECTS[name].height)
         middle = OBJECTS[name].height / 2
     else:
-        (x, y), size, middle = {"laptop": L.LAPTOP[:2], "lamp": L.LAMP}[name], 0.36, 0.13
+        (x, y), size, middle = {"laptop": L.LAPTOP[:2], "lamp": L.LAMP, L.POWER: L.STRIP}[name], 0.36, 0.13
         for arm in L.ARMS:  # out of the picture
             data.joint(f"{arm}/joint2").qpos = -1.5
     if name == "lamp":

@@ -3,12 +3,17 @@
 Two simulated Panda arms organize a table from plain-English instructions. A language model picks
 which object goes to which named spot. Ordinary code moves the arms.
 
-**Status:** steps 1 to 7 of 10 are done, and most of 8 and 9. Say "I need to study", and Claude looks at the desk and decides what goes where. The
-arms do it, both at once where they can: they keep out of each other's way, pass things across if they have to, set them down facing the right way, lay books flat to
-be read, stand them upright in a row when they are put away, and check that it worked. The laptop is carried by both arms, and the bowl by its rim.
+**Status:** steps 1 to 9 of 10 are done. Say "I need to study", and Claude looks at the desk and decides what goes where. The
+arms do it, both at once where they can, and check that it worked. What they can do:
+
+- put things where they are needed, facing the right way: books flat to be read, or upright in a row when they are put away
+- take one fork, spoon, knife, pen or pencil out of its cup, and hand it from one arm to the other in mid-air
+- carry the laptop with both arms, and a bowl or a plate by its rim
+- tip up a book that lies flat, stack books and take them off again
+- turn the desk lamp on and off, plug in the charger and pull it out, and measure something with a tape measure
+
 The arms see everything slightly wrong, as a real robot would. When a grab fails they look again and retry, and if that doesn't help
-the agent is told why and tries something else. They can also take one fork, spoon, knife, pen or pencil out of its cup, and pick it up again from the table. The left arm can turn the desk lamp on and off, though the agent can't ask for that yet.
-A book that lies flat is tipped up by both arms together, without going over the edge of the table.
+the agent is told why and tries something else. **All of this is a simulation:** there is no real robot, and no camera either.
 
 The plan, decisions and next steps are in [HANDOFF.md](HANDOFF.md).
 
@@ -24,6 +29,7 @@ Install [uv](https://docs.astral.sh/uv/), then run these in this folder:
     uv run python scripts/ask.py                             # live: type what you need. Enter or space stops the arms
     uv run python scripts/ask.py --save "I need to study"    # saves a video into outputs/ (two minutes)
     uv run python scripts/ask.py --fake "I need to study"    # only shows what the agent decides (10 s)
+    uv run python scripts/ask.py --film                      # the desk of the final film, with the textbooks and dishes
     uv run python scripts/view_scene.py            # live 3D window; drag to turn, scroll to zoom
     uv run python scripts/view_scene.py --seed 3   # a different random start
     uv run python scripts/view_scene.py --save     # pictures into outputs/
@@ -45,8 +51,28 @@ Install [uv](https://docs.astral.sh/uv/), then run these in this folder:
     uv run python scripts/check_eyes.py            # step 7: does looking again help when it sees things slightly wrong? (two minutes)
     uv run python scripts/check_cutlery.py         # cutlery and pens, one at a time (a minute)
     uv run python scripts/check_together.py        # step 9: both arms at once: do they stay apart, and is it faster? (four minutes)
+    uv run python scripts/check_stacking.py        # stacks books and takes them off (a minute)
+    uv run python scripts/check_plugging.py        # the charger and the lamp (a minute)
+    uv run python scripts/check_measuring.py       # the tape measure (a minute)
+    uv run python scripts/check_passing.py         # cutlery and pens handed over in mid-air (a minute)
+    uv run python scripts/check_ten.py             # step 10: all the instructions, with fake arms (a minute). --sim for the simulated ones
     uv run python scripts/check_setup.py agent     # asks Claude one question through your Claude plan
     uv run pytest
+
+### The film
+
+`ask.py --save` also writes down where everything was, 25 times a second, into `outputs/takes/`. Blender draws that again with better
+light and detailed 3D models. The motion is the recorded one, and each model is stretched to the size of the thing the arms really held.
+
+    uv run python scripts/get_models.py     # 3D scans and models, 190 MB, into models/ (not in git)
+    uv run python scripts/draw_labels.py    # the covers, labels and screens that we made ourselves
+    blender -b --factory-startup -P scripts/blender_render.py -- outputs/takes/final.npz outputs/real/final.mp4 --speed 5 --samples 32
+    uv run python scripts/make_film.py outputs/takes/final.npz outputs/real/final outputs/final.mp4 --speed 5 --words "what was asked"
+
+A picture of 1920 x 1080 takes one to two seconds on an RX 6600 XT, or 9.5 with `--studio`, which looks like a photo. It can be stopped and carried on.
+The scans are from Google Scanned Objects (CC BY 4.0, by Google Research), the calculator is by Niilo Poutanen and the
+cutlery by Okayest (Sketchfab, CC BY 4.0), and the other models are from Poly Haven (CC0). `models/CREDITS.md` names each one. What no free model was found for (phone, soda can, books and some more) is built in
+`scripts/blender_models.py`. The textbooks have covers of our own, since real ones are protected.
 
 Everything with the agent needs a Claude sign-in (`claude auth login`) and uses a little of your plan's usage
 limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of using the plan, so the agent refuses to start.
@@ -61,6 +87,12 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
 | `src/ancilla/grips.py` | Works out how to hold an object from its shape |
 | `src/ancilla/flat.py` | Plans how to stand up a book that lies flat |
 | `src/ancilla/lamp.py` | Turns the desk lamp on and off by pressing its button |
+| `src/ancilla/stacking.py` | Carries a flat book between both hands, onto another one or off it |
+| `src/ancilla/plugging.py` | Plugs the charger in by feel, and pulls it out |
+| `src/ancilla/measuring.py` | Measures something with the tape measure, with both hands |
+| `src/ancilla/passing.py` | Hands cutlery and pens from one arm to the other in mid-air |
+| `src/ancilla/takes.py` | Records where everything was, so that Blender can draw it again |
+| `scripts/blender_render.py`, `blender_models.py` | Run inside Blender: draw a recording, and dress its things in detailed models |
 | `src/ancilla/upright.py` | Plans how to turn a book upright for the row, and back |
 | `src/ancilla/both_hands.py` | Carries the open laptop with both arms |
 | `src/ancilla/furniture.py` | How the laptop, the lamp and the rack are built |
@@ -75,7 +107,7 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
 | `src/ancilla/mover.py` | Picks an object up, puts it down, checks each stage, and explains failures in plain words |
 | `src/ancilla/desk.py` | What the agent can see and do, facts about each object, and fake arms to try it with |
 | `src/ancilla/simdesk.py` | The same for the simulated arms |
-| `src/ancilla/agent.py` | The agent: its instructions, its two tools, and Stop |
+| `src/ancilla/agent.py` | The agent: its instructions, its four tools, and Stop |
 
 ## Choices, and why
 
@@ -106,8 +138,8 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   longer ones would stop the hand from taking the whole cup.
 - **The lamp's switch is on its cord.** The lamp hangs over its own base, where no hand fits.
 - **The lamp is judged by its light.** A real button goes down 3 mm under the closed fingertips, and that switches the light. If it doesn't, the push has failed.
-- **Everything with a home starts there, and seven of the other sixteen things are scattered about.** All of them at once would leave no
-  room for a hand. The lamp stays put, and the laptop only moves when both arms carry it.
+- **Everything with a home starts there, and nine or ten of the other 28 things are left lying about,** where people tend to leave them: a book or two,
+  six other things and two pieces of rubbish. All of them at once would leave no room for a hand. The lamp stays put, and the laptop only moves when both arms carry it.
 - **The back and side spots hold two small things each,** 15 cm apart, or one big one.
 - **No shelves.** Reaching into a low shelf was by far the tightest move. Things are put away in a flat
   row at the back instead, so every spot is reached from straight above.
@@ -157,7 +189,7 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
 - **The agent hands over its whole list at once,** and ordinary code gives each arm its next job. Asking the language model after every
   move would leave an arm standing still for seconds each time.
 - **Some moves still need the whole table:** flat books, the row and the laptop. The other arm then goes back to rest.
-- **The agent has two tools, look and move, and nothing else.** It can't read files, so it can't see the right answers,
+- **The agent has four tools, look, move, switch_lamp and measure, and nothing else.** It can't read files, so it can't see the right answers,
   which are only in `check_agent.py`. It names an object and a spot, never a position. The start of every conversation
   checks that it was given no other tool.
 - **The agent's instructions name no object.** They say how to decide, not what goes where, and a test keeps it that way.
@@ -169,7 +201,21 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
   over, the next command first tips it back the way it came.
 - **MuJoCo is held at 3.9.0,** the version every check was run on.
 
+- **The tape measure gives its own reading.** A real hook slides out on a spring, and what it shows is what the agent hears, never the simulator's exact size.
+- **The charger is pushed in until the strip lights up.** Hands are off by a millimetre or so, and the holes are only a little wider than the pins, so if it gets stuck, it feels around.
+- **In mid-air, the second hand takes the end that lets it put the thing down.** Choosing whichever end was easiest to catch left it unable to lay the fork flat.
+
 ## Known limits
+
+- **The newest skills,** each on new random desks with the usual seeing errors: books stacked 11 of 11 and taken off 11 of 11, charger in 12 of 12 and out 12 of 12, lamp on and off
+  12 of 12, measured right 13 of 14, handed over in mid-air 42 of 43. Those are small numbers. Moves refused before anything was touched aren't counted: 1, 0, 0, 4 and 5.
+- Measuring only works around the middle of the table, for things with straight ends. Handing over in mid-air is for cutlery and pens only.
+- **On the messier desks:** 30 of 30 moves worked within three tries, 27 at the first. Another 10 were refused, each naming what is in the way.
+- **The agent on those desks,** with the simulated arms: 9 of 10 on two new starts, graded loosely. In the miss, a plate was taken for fallen over, which is fixed.
+- **The final test,** run once with the simulated arms, two new starts each: 10 of 10 on five instructions that were kept hidden until then, and 16 of 18 on nine of the ten planned ones.
+  Small numbers, on small desks. `WALKTHROUGH.md` has the table.
+- **"Put my stuff away" should make the agent ask what is meant,** according to the owner's description. It never does, and both misses are from there. It puts the loose things at the back.
+  In one of those runs the arms knocked over a mug, and it is not known why.
 
 - **The agent** put everything where the owner's answer key wants it in 24 of 24 tries with fake arms and 12 of 12 with the
   simulated ones, on random starts that nothing was tuned on, before books stood upright. Those are two instructions and five objects, and the
@@ -219,7 +265,7 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
 - Step 4 asked whether a hand can come straight down on every object, not whether it can hold it. On 24 random
   desks it could for 300 of 312 objects. The other 12 stood too close to a loose neighbour, and
   nothing was out of reach for any other reason.
-- The weights of the new objects are typical values, not measured ones. The chip bag is stiff, and the charger has no cable or socket yet.
+- The weights of the new objects are typical values, not measured ones. The chip bag is stiff, and the charger has no cable.
 - All 20 things with a grip were held up for 5 seconds without slipping by more than a millimetre. On full, lived-in desks
   18 of 21 moves worked. Two were refused before anything was touched, and one book was stood up first and then refused. That is one try for each object, so not
   enough to say how reliable any single one is. (An earlier version, with three tries each: 53 of 60, 7 refused.)

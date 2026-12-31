@@ -4,7 +4,7 @@ uv run python scripts/check_reach.py            step 1: each arm to its spots, o
 uv run python scripts/check_reach.py --desk     step 4: a hand to every object on 24 lived-in desks (a minute)
 
 --desk only asks whether a hand can come straight down on an object without touching anything else, not whether
-it can hold it. The fingers go either side of the thin way through, near the top. The bowl is taken by its rim, on any side.
+it can hold it. The fingers go either side of the thin way through, near the top. A bowl or plate is taken by its rim, on any side.
 """
 
 import sys
@@ -70,7 +70,7 @@ def _hand_to_everything(seed: int | None) -> dict[str, dict[str, str | None]]:
         is_round = kind.radius - kind.core < 0.002
         closing = None if is_round else (float(np.pi / 2 + turn),)  # every object is thinnest across its y
         ways = [(place, height, closing)]
-        if name == "bowl":
+        if all(np.hypot(*grip.offset) > 0.03 for grip in grips(name)):  # held by its rim
             c, s = np.cos(turn), np.sin(turn)
             ways = [
                 (place + (c * x - s * y, s * x + c * y, 0), grip.height, (grip.across + turn,))

@@ -51,10 +51,15 @@ def test_the_answers_are_not_in_what_the_agent_reads():
         assert not re.search(rf"\b{thing.replace('_', '[ _]')}\b", PROMPT.lower()), thing
 
 
-def test_the_agent_has_two_tools_and_no_others():
+def test_the_agent_has_four_tools_and_no_others():
     options = Agent(FakeDesk(FIRST_FIVE)).options("some-model")
     assert options.tools == [] and options.setting_sources == [] and options.strict_mcp_config
-    assert options.allowed_tools == ["mcp__desk__look", "mcp__desk__move"]
+    assert options.allowed_tools == [
+        "mcp__desk__look",
+        "mcp__desk__move",
+        "mcp__desk__switch_lamp",
+        "mcp__desk__measure",
+    ]
     with pytest.raises(RuntimeError, match="Read"):
         Agent(FakeDesk(FIRST_FIVE))._check_tools(["mcp__desk__look", "Read"])
 

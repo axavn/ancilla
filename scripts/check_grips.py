@@ -23,7 +23,7 @@ from ancilla.flat import SQUARE
 from ancilla.grips import grips
 from ancilla.mover import THINNEST, Mover
 from ancilla.objects import OBJECTS, is_book
-from ancilla.scene import TableScene, lived_in_desk
+from ancilla.scene import TableScene, messy_desk
 
 HOLD = 5.0  # seconds
 SLID = 0.005  # further than this in the fingers while it is held up counts as slipping
@@ -114,7 +114,7 @@ def carry_out(env: TableScene, thing: str, spot: str) -> dict:
 def on_a_desk(job) -> dict:
     """A full desk that happens to have this object on it, and a spot where nothing is yet."""
     thing, number = job
-    seeds = (seed for seed in range(10_000) if thing in lived_in_desk(np.random.default_rng(seed)))
+    seeds = (seed for seed in range(10_000) if thing in messy_desk(np.random.default_rng(seed)))
     seed = next(seed for i, seed in enumerate(seeds) if i == number)
     env, rng = TableScene(seed=seed), np.random.default_rng([KNOWN.index(thing), number])
     others = [env.object_pose(name)[0] for name in env.object_names if name != thing]

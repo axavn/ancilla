@@ -3,6 +3,7 @@
 uv run python scripts/ask.py                             watch, and type what you want
 uv run python scripts/ask.py --seed 3                    a different random desk
 uv run python scripts/ask.py --save "I need to study"    saves a video into outputs/ instead
+uv run python scripts/ask.py --film                      the desk of the final film, with the textbooks and dishes
 uv run python scripts/ask.py --fake "I need to study"    no simulation: only shows what the agent decides
 
 While you watch, type for example:
@@ -27,8 +28,9 @@ import numpy as np
 from ancilla import layout as L
 from ancilla.agent import Agent, Move, Reply
 from ancilla.desk import FakeDesk, Moves, OnDone, Outcome, Seen
-from ancilla.scene import TableScene, hide_collision_shapes, lived_in_desk
+from ancilla.scene import TableScene, film_desk, hide_collision_shapes, messy_desk
 from ancilla.simdesk import SimDesk
+from ancilla.takes import FPS, Take
 
 OUTPUTS = Path(__file__).resolve().parent.parent / "outputs"
 SPACE = 32
@@ -65,6 +67,16 @@ class OnMainThread:
 
     def put_all(self, moves: Moves, on_done: OnDone = None) -> list[Outcome]:
         return self._ask(self.desk.put_all, moves, on_done)
+
+    def switch_lamp(self, on: bool) -> Outcome:
+        return self._ask(self.desk.switch_lamp, on)
+
+    def measure(self, thing: str, direction: str) -> Outcome:
+        return self._ask(self.desk.measure, thing, direction)
+
+    @property
+    def lamp_on(self) -> bool:
+        return self.desk.lamp_on
 
     def do_next(self) -> bool:
         """Carry out one waiting command, if there is one."""
@@ -185,12 +197,13 @@ def live(env: TableScene) -> None:
         os._exit(0)  # the thread that waits for typing can't be ended any other way
 
 
-def save(env: TableScene, words: str) -> None:
+def save(env: TableScene, words: str, name: str) -> None:
     import imageio.v2 as imageio
     from PIL import Image, ImageDraw, ImageFont
 
     OUTPUTS.mkdir(exist_ok=True)
-    path, font, failed, ticks = OUTPUTS / "agent.mp4", ImageFont.load_default(20), "", 0
+    path, font, failed, ticks = OUTPUTS / f"{name}.mp4", ImageFont.load_default(20), "", 0
+    take = Take(env)
 
     def frame() -> np.ndarray:
         picture = Image.fromarray(np.ascontiguousarray(env.picture("user", 960, 608)))
@@ -205,6 +218,8 @@ def save(env: TableScene, words: str) -> None:
     def film() -> None:
         nonlocal ticks
         ticks += 1
+        if ticks % (50 // FPS) == 0:
+            take.snap(desk.together.doing())
         if ticks % (2 * SPEED_UP) == 0:
             video.append_data(frame())
 
@@ -231,12 +246,14 @@ def save(env: TableScene, words: str) -> None:
                 await agent._do(ending)
                 return reply
 
-        show_reply(asyncio.run(ask()))
+        reply = asyncio.run(ask())
+        show_reply(reply)
+    print("saved", take.save(OUTPUTS / "takes" / f"{name}.npz"))
     print("saved", path)
 
 
 async def pretend(words: str, seed: int) -> None:
-    async with Agent(FakeDesk(lived_in_desk(np.random.default_rng(seed))), on_move=show_move) as agent:
+    async with Agent(FakeDesk(messy_desk(np.random.default_rng(seed))), on_move=show_move) as agent:
         show_reply(await agent.say(words))
 
 
@@ -247,10 +264,13 @@ if __name__ == "__main__":
     parser.add_argument("--save", metavar="WORDS")
     parser.add_argument("--fake", metavar="WORDS")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--film", action="store_true", help="start from the desk of the final film")
+    parser.add_argument("--name", default="agent", help="what to call the video")
     args = parser.parse_args()
+    desk = film_desk(args.seed) if args.film else TableScene(seed=args.seed)
     if args.fake:
         asyncio.run(pretend(args.fake, args.seed))
     elif args.save:
-        save(TableScene(seed=args.seed), args.save)
+        save(desk, args.save, args.name)
     else:
-        live(TableScene(seed=args.seed))
+        live(desk)

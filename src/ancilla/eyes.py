@@ -63,6 +63,16 @@ class Eyes(Reads):
         """Nobody mistakes a light for the dark."""
         return self._env.lamp_on
 
+    @property
+    def tape_reading(self) -> float:
+        """The number on the tape measure. It has a line for every millimetre."""
+        return round(self._env.tape_reading, 3)
+
+    @property
+    def plugged_in(self) -> bool:
+        """The power strip glows."""
+        return self._env.plugged_in
+
     @contextmanager
     def imagine(self, name: str, position: np.ndarray, rotation: np.ndarray) -> Iterator[None]:
         """See one thing somewhere else for a moment, to find out what could be done with it there."""
@@ -100,6 +110,8 @@ class Eyes(Reads):
         The slot is only 1.5 mm wider on each side. Seen 4 mm off, the notebook would seem to be stuck in the wood, and no
         way out of there would look clear. How far along the slot it stands is still a matter of seeing.
         """
+        if name == L.CHARGER and self.plugged_in:  # and it can only be in one place then
+            return np.zeros(3), 0.0
         if not self.in_rack(name, shift[:2]):
             return shift, turn
         x, y, _, facing = L.HOMES[name]

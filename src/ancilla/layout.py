@@ -26,7 +26,7 @@ CONTAINERS_FRONT = TUB_CENTRE[0] + TUB_SIZE[0] / 2  # nothing may start behind t
 
 # Arranged like the photos of real home desks we looked at: the laptop set back and turned towards the chair, the
 # lamp leaning in from a back corner, tidy things along the edges, and open table in front of the user.
-FIXED = ("lamp",)  # this stays where it is; nothing picks it up
+FIXED = ("lamp", "power_strip")  # this stays where it is; nothing picks it up
 # x, y, turn. Near enough to the middle for both arms to take hold of it. 2 cm further back the screen touches the bin,
 # 2 cm closer the left hand can't get behind a book that lies in front of the user, 2 cm to the right it can't be lifted.
 LAPTOP = (0.0, 0.21, radians(-12))
@@ -37,6 +37,22 @@ LAMP = (-0.40, -0.80)
 LAMP_SWITCH = (-0.20, -0.82, 0.018)  # on its cord: the lamp hangs over its own base, where no hand fits
 LAMP_BUTTON, LAMP_LIGHT = "lamp_button", "lamp_light"
 BUTTON_TRAVEL = 0.003  # how far its button goes down
+# Near the front right corner, right behind the place where the charger lives. Its sockets face the user.
+STRIP = (0.292, 0.77)
+STRIP_SIZE = (0.055, 0.24, 0.034)
+STRIP_FACE = STRIP[0] + STRIP_SIZE[0] / 2
+SOCKET = (
+    0.80,
+    0.017,
+)  # y and height of the free one. A plug that lies on the table has to be lifted 3 mm for it
+PLUG = 0.026  # from the middle of the charger to its face, where the pins begin...
+PINS = 0.016  # ...and this is how long they are
+CHARGER, POWER = (
+    "charger",
+    "power_strip",
+)  # the only thing that can be plugged in, and the agent's name for where
+MEASURING = "beside_it"  # where the tape measure is put down to measure something. measuring.py works out where that is
+AT_SOCKET = "by_the_socket"  # where it is set down first: right in front, pins ahead
 # Against the wall, right beside the tub, so that the table in front of it stays free (owner, 2026-12-28). It holds the iPad
 # and the notebook on edge, with their ends towards the user, like two more books in the row beside it.
 RACK = (-0.32, -0.28)
@@ -72,7 +88,12 @@ def _laptop_footprint() -> Footprint:
     )
 
 
-TAKEN = (_laptop_footprint(), Footprint(*RACK, *RACK_SIZE[:2], RACK_TURN), Footprint(*LAMP, 0.15, 0.15))
+TAKEN = (
+    _laptop_footprint(),
+    Footprint(*RACK, *RACK_SIZE[:2], RACK_TURN),
+    Footprint(*LAMP, 0.15, 0.15),
+    Footprint(*STRIP, *STRIP_SIZE[:2]),
+)
 
 
 def _in_rack(slot: float) -> tuple[float, float, float, float]:
@@ -228,6 +249,7 @@ PLACES = SPOTS | {
     name: Spot(name, position, ARMS, "for passing things between the arms", any_way_round=True)
     for name, position in (("middle", (-0.05, -0.04, 0.0)), ("front_middle", SPOTS["table_centre"].position))
 }
+PLACES[AT_SOCKET] = Spot(AT_SOCKET, (*HOMES[CHARGER][:2], 0.0), ("right",), "right in front of the socket")
 
 
 # Places to turn a book upright, for the arm that fills the row. It takes hold of the top end from the side and swings it
@@ -340,6 +362,47 @@ def is_inside(spot: str, position) -> bool:
 START_AREA = ((0.10, 0.42), (-0.46, 0.46))
 TOO_CLOSE = 0.30
 BESIDE_FURNITURE = 0.04  # room for a finger between a loose object and the laptop or the rack
+
+
+# Where things tend to end up on a desk in use, as (x, y). They start within some 7 cm of it, or else anywhere there is room.
+# Eating and drinking happens on the left, work around the laptop, and what comes out of a pocket lies near the front edge.
+USUALLY: dict[str, tuple[float, float]] = {
+    "mouse": (0.22, 0.40),
+    "mug": (0.18, -0.10),
+    "phone": (0.34, 0.33),
+    "sticky_notes": (0.21, 0.24),
+    "calculator": (0.28, 0.20),
+    "eraser": (0.26, 0.12),
+    "gum": (0.38, 0.22),
+    "glasses": (0.36, 0.08),
+    "earbuds": (0.37, 0.42),
+    "lip_balm": (0.31, 0.43),
+    "stapler": (0.20, 0.10),
+    "plate": (0.28, -0.12),
+    "bowl": (0.28, -0.28),
+    "apple": (0.20, -0.22),
+    "wrapper": (0.36, -0.08),
+    "can": (0.14, -0.14),
+    "chip_bag": (0.14, -0.26),
+    "water_bottle": (0.18, -0.38),
+    "pill_bottle": (0.24, -0.43),
+    "candle": (0.15, -0.33),
+    "paper_ball": (0.17, 0.0),
+    "remote": (0.36, -0.32),
+    "wallet": (0.37, -0.42),
+    "camera": (0.30, -0.42),
+    "tape_measure": (0.38, -0.22),
+    "textbook": (0.29, 0.0),
+    "novel": (0.31, -0.33),
+    "cookbook": (0.29, -0.25),
+    "linear_algebra": (0.27, -0.02),
+    "physics": (0.27, -0.02),
+    "calculus": (0.27, -0.02),
+    "black_bowl": (0.30, 0.30),
+    "ramekin": (0.36, 0.18),
+    "cookie_box": (0.20, -0.30),
+}
+AROUND = 0.07
 
 
 def can_start_at(x: float, y: float, radius: float = 0.0) -> bool:

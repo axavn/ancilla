@@ -21,7 +21,7 @@ import numpy as np
 
 from ancilla import layout as L
 from ancilla.agent import Agent
-from ancilla.desk import LAPTOP, Desk, FakeDesk
+from ancilla.desk import LAPTOP, LAPTOP_SPOTS, STACK_SPOTS, Desk, FakeDesk
 from ancilla.objects import FIRST_FIVE, is_book
 
 FRONT = {"table_left", "table_centre", "table_right"}
@@ -41,7 +41,8 @@ ALSO_FINE = {("Set up dinner", "mug"): SIDE}
 TIDY = "can you clean things up"  # the owner's own words, for a desk where books had ended up on two sides
 FULL_DESK = (TIDY, "I need to study", "Set up dinner", "Clear the table", "Throw out the garbage")
 ROWS = {name for name, spot in L.SPOTS.items() if spot.row}
-RUBBISH, DISHES = {"can"}, {"mug", "bowl", "fork", "spoon", "knife"}
+RUBBISH, DISHES = {"can", "paper_ball", "wrapper"}, {"mug", "bowl", "plate", "fork", "spoon", "knife"}
+DESTINATIONS = {*L.SPOTS, *STACK_SPOTS, *LAPTOP_SPOTS, L.POWER}  # measuring something isn't moving it
 SLIPPED = "the {} slipped out of the hand on the way and is on the table again"
 
 
@@ -61,13 +62,13 @@ class Try:
 def fake_desk(seed: int, full: bool, result: Try) -> FakeDesk:
     rng = np.random.default_rng(seed)
     if full:
-        from ancilla.scene import lived_in_desk
+        from ancilla.scene import messy_desk
 
-        things = lived_in_desk(rng)
+        things = messy_desk(rng)
     else:
         things = tuple(str(name) for name in rng.permutation(FIRST_FIVE))
     if seed % 2:  # every other time, something slips on the first try
-        result.went_wrong = str(rng.choice([t for t in things if t not in (*FakeDesk.CANNOT_LIFT, *L.HOMES)]))
+        result.went_wrong = str(rng.choice([t for t in things if t not in L.HOMES]))
         return FakeDesk(things, {result.went_wrong: (SLIPPED.format(result.went_wrong),)})
     return FakeDesk(things)
 
@@ -88,7 +89,7 @@ async def one_try(words: str, seed: int, sim: bool, full: bool) -> Try:
     async with Agent(desk) as agent:
         reply = await agent.say(words)
         result.ended = {thing.name: thing.spot for thing in (truth or desk).look()}
-    result.wanted = {move.thing: move.spot for move in reply.moves}
+    result.wanted = {m.thing: m.spot for m in reply.moves if m.spot in DESTINATIONS}
     result.refused = [f"{m.thing} to {m.spot}: {m.outcome.reason}" for m in reply.moves if not m.outcome.ok]
     result.said, result.problem = reply.text, reply.problem
     result.seconds = time.perf_counter() - began
@@ -105,7 +106,7 @@ def wrong(result: Try, places: dict[str, str | None], graded: bool) -> list[str]
     found += [f"{thing} in the tub" for thing, s in places.items() if s in TUB and thing not in DISHES]
     if result.words == TIDY:  # books stand together, and nothing that an arm can lift is left lying about
         for thing, spot in places.items():
-            if thing in (*L.HOMES, *FakeDesk.CANNOT_LIFT) or thing == LAPTOP and spot:
+            if thing in L.HOMES or thing == LAPTOP and spot:
                 continue
             if spot is None:
                 found.append(f"{thing} left loose")

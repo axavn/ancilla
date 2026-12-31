@@ -3,33 +3,26 @@
 Read this first when picking the project up in a new session. It holds what the code and README don't:
 the goal, the decisions already made, the plan, and the traps. Update it at the end of every step.
 
-**Last updated:** 2026-12-30, after the napkins were removed and the lamp began to work, on top of both arms working at the same time (step 9).
+**Last updated:** 2026-12-31, after the final evaluation and the final film.
 
-## Where things stand (2026-12-30)
+## Where things stand (2026-12-31)
 
-- **Everything up to and including step 7 is committed and pushed** on the branch `books-and-laptop`. It is not merged into `main`,
-  which still ends at step 6.
-- **The first part of step 8 and the camera and notebook fixes are committed there too, but not pushed:** the turned rack, single forks, napkins and pens, and the new way of
-  standing books up (see "The turned rack" and "Pens, and books without the edge").
-- **Both arms work at the same time** (see "Both arms at the same time"), the napkins are gone, and the lamp works. Committed on the same branch.
-- **What the owner asked for on 2026-12-30, in this order:** the lamp, stacking and unstacking books, plugging in the charger, the tape measure, handing things over in
-  mid-air, more items on a messier desk that looks real (a plate among them), the final evaluation, and a realistic video made with Blender.
+- **Everything is on `main` and pushed** (owner, 2026-12-31). `books-and-laptop` is an older branch whose commits are all in `main`. The owner decides when to commit.
+- **What the owner asked for on 2026-12-30:** the lamp, stacking books, the charger, the tape measure, handing over in mid-air, more items on a messier desk that looks real
+  (a plate among them), the final evaluation, and a video made with Blender. **All of it is done.**
   Everything else can wait: RL, scanned objects, cloth.
-- **The lamp** (`lamp.py`): `switch(mover, on)`. The button is a real sliding part in the physics, and `TableScene.react` turns the light on or off when it goes down.
-  It worked 9 of 9 times on three desks. **The agent has no tool for it yet.**
-- **The napkins were removed on purpose** (owner, 2026-12-30). The code is in commit 812cbc2 if they are wanted again. What this file says about them below is history.
-- **Being built, not finished:** books carried flat between both hands, to stack them. Tipping a book up while it lies on another doesn't work, because it
-  would end up standing beyond the edge of the lower one.
-- **The owner is trying the demo themselves:** `uv run python scripts/ask.py`, with `--seed 3` for another desk. If they report something
-  odd, ask for the seed and what they typed. The errors in what the arms see are the same for the same seed, but the agent may choose differently.
-- **Set aside by the owner (2026-12-28):** cloth napkins with NeDO, and training on small objects. They said not to worry about it for now, so don't
-  start on it unasked. NeDO asks for a CUDA GPU, which this PC doesn't have.
+- **Blender 5.3.1 is unpacked** in `C:/Users/alexn/Blender/blender-5.3.1-windows-x64/` (nothing was installed), and works. The 37 models are in `models/`, not in git.
+  Both downloads had the owner's OK. Anything more needs a new one.
+- **The napkins were removed on purpose** (owner, 2026-12-30). The code is in commit 812cbc2. What this file says about them below is history.
+- **The hidden instructions** in `check_ten.py --hidden` were run once, on 2026-12-31: 10 of 10. They aren't hidden any more. A new final test needs new ones.
+- **Set aside by the owner (2026-12-28):** cloth napkins with NeDO, and training on small objects. Don't start on it unasked. NeDO asks for a CUDA GPU, which this PC doesn't have.
 - **Questions waiting for the owner:**
-  - Which hard skill gets RL? Claude suggests the charger.
+  - "Put my stuff away": their description says the agent should ask. It never does: it puts the loose things at the back. Is that fine too?
+  - Which hard skill gets RL, if any? The charger was the idea, but it works with rules.
   - Where does a half-full mug go at dinner? See "What step 6 settled".
   - A smaller chip bag and a 13 cm bowl, so that they fit in the bin and the tub? See "What step 5 settled".
-- **Known weak spots, worst first:** the notebook once got stuck in a hand, and so did a pencil, a full desk takes the agent 4 to 9 minutes, mostly planning, a full desk seldom has a free spot for a napkin or fork, a flat book on a full desk often needs something moved first, a full desk can leave no room to lay the notebook or iPad flat, and a book takes 15 to 60 seconds of planning.
-- The owner also wants more objects on the desk later (see step 11).
+- **Known weak spots, worst first:** a full desk takes the agent several minutes, mostly planning, a flat book on a full desk often needs something moved first, the notebook once got stuck
+  in a hand, and once a novel that had been put away couldn't be brought back (16 other tries worked, so why is not known).
 
 ## The goal
 
@@ -89,9 +82,9 @@ They often read along on their phone, so send pictures and videos to them instea
 | 5 | The easy objects: grips worked out from shape, tested on the crowded desk | done |
 | 6 | The agent, with "study" and "dinner", first on fake arms, then on the simulated ones | done |
 | 7 | Slightly wrong perception, then measure recovery and retries | done |
-| 8 | Hard skills, one at a time; each one that works is given to the agent | single forks and the lamp done, **next:** stacking books |
-| 9 | Both arms moving at once, and handover in mid-air (setting down in the middle already works) | both at once done, handover in mid-air not started |
-| 10 | All ten instructions, final evaluation, video and write-up | |
+| 8 | Hard skills, one at a time; each one that works is given to the agent | done |
+| 9 | Both arms moving at once, and handover in mid-air (setting down in the middle already works) | done |
+| 10 | All ten instructions, final evaluation, video and write-up | done |
 | 11 | After the demo: real scanned objects in the scene, then a skill learned from real data | |
 
 There is a complete demo now: `scripts/ask.py`. If time runs short, cut from step 8, then step 9.
@@ -464,6 +457,73 @@ Asked for by the owner. Their idea: an arm avoids the middle while the other one
   live demo doesn't get faster, only a film or a real robot. Planning the next move while the arms are moving is the thing to do next.
 - **Why the gain isn't half:** up to half of the time goes into moves that need both arms anyway, such as books, and the rest is often on one side of the table.
 
+### The last skills (2026-12-30)
+
+- **Stacking books** (`stacking.py`): both arms carry a flat book between them. `on_novel` and so on are spots for the agent. Starts 12 to 23: stacked 11 of 11, taken off 11 of 11,
+  1 refused, no wrong claims. Next: `check_stacking.py --first 24`.
+- **The charger** (`plugging.py`): a power strip with one real pair of holes. The right arm lines the pins up and pushes in steps of 4 mm until the strip lights up; if stuck, it feels around.
+  12 of 12 in, 12 of 12 out. Next: `check_plugging.py --first 12`. The spot is `power_strip`.
+- **The tape measure** (`measuring.py`): a real sliding hook on a spring. Both hands pull it out and close in on the thing, and the answer is the tape's own reading.
+  13 of 14 right, 4 refused, no wrong readings. Next: `--first 38`. It only works around the middle, where both arms reach, and not for round things.
+  A hook that misses the thing once gave a false 0.4 cm, so that is checked now.
+- **Handing over in mid-air** (`passing.py`): cutlery and pens only. One arm holds the thing out level, at an angle, and the other takes its free end. 42 of 43 on desks with three other loose things
+  (0 to 47), 5 refused. About 20 s instead of 42. Next: `check_passing.py --first 48`. If no way is found, it is set down in the middle as before.
+  - The other hand's grip is chosen by whether it can **set the thing down at its spot** from there. Before, it caught everything and then got stuck.
+  - Something held near one end sags 1 to 3 degrees, so its far end touches the table first. `Mover._sags` works out by how much. A rougher estimate left a spoon stuck in the
+    right hand in one of three film runs, while `check_passing.py` still said 22 of 22. A check with few tries doesn't show a fault like that.
+- **The agent has four tools:** `look`, `move`, `switch_lamp` and `measure`.
+- **The lamp never lit up in any picture before.** `model.light(name).active` is a copy. The button and the check were right, but the light stayed off. Use `model.light_active[id]`.
+
+### The messy desk and all the instructions (2026-12-30)
+
+- **Twelve more things:** plate, phone, sticky notes, stapler, TV remote, wallet, earbuds, lip balm, reading glasses, crumpled paper, an empty wrapper, an apple. All have a grip from their shape, and held for
+  5 s with either arm. The plate is held by its rim like the bowl, with no training. It has a raised edge; a flat plate would give the fingers nothing.
+- **`TableScene()` is now the messy desk** (`messy_desk`, `left_lying`): one or two books, six other things and two pieces of rubbish, about where people leave them (`L.USUALLY`), and only 2.2 cm
+  apart at least. `lived_in_desk` and `random_start` are the old ones, still used by some checks. Seeds therefore give other desks than before.
+- **Measured on those:** `check_eyes.py`, starts 650 to 689: 27 of 30 at the first try, 30 of 30 within three, 10 refused naming what is in the way, no wrong claims, nothing bumped. Next: `--first 690`.
+  The new things alone, exact eyes: 18 of 24, the other 6 refused.
+- **`check_ten.py`** has nine of the ten instructions, each on a small desk where the right answer is clear. "Stop" doesn't go through the agent and is in `tests/`.
+  Fake arms (1400, 1410 to 1412): all right except "Put my stuff away", 0 of 4. A general rule about asking didn't change that, so it was taken out again.
+  Simulated arms (1420): 7 of 9, once the grading let a calculator stay where it already lay in front of the person. The misses were that one, and the novel that couldn't be brought back. That case again on 1419 to 1423: 4 of 5; in the fifth the agent asked which of two things was meant.
+  Next: `--first 1430`.
+- **The agent on the messy desk, simulated arms** (`check_agent.py --full --sim`): 4 of 5 on start 1430 and, after the plate was fixed, 5 of 5 on 1431. Next: `--first 1432`.
+- **A plate hangs steeper in the hand than worked out** (18 degrees, not 12). The arm took that for slipping, looked again, and said the plate had fallen over. Now it only asks whether the fingers still
+  have it (`_let_it_droop`). 15 of 15 plates and 8 of 8 bowls after that, 7 refused.
+- **Older checks with this code:** `check_cutlery.py` (308 to 319) 46 of 46, 2 refused. `check_together.py` (130 to 132): 388 s instead of 482, no contact, 17 of 27 moves either way, because the desk is
+  fuller. `check_reach.py --desk` OK. Next: cutlery `--first 320`, together `--first 133`.
+
+### The film (2026-12-31)
+
+- **What the owner wants:** things that look like the ones in the clip they like (see step 11), his dishes, a stack of textbooks (linear algebra, calculus, physics) and one final film.
+  The clip is LIBERO, so also a simulation. Its bowl, plate and ramekin are in Google Scanned Objects.
+- **Physics keeps its own simple shapes.** `scripts/blender_models.py` stretches each model over the box of the thing that the arms held (`SCANS`), or builds it (`MADE`). So
+  the picture can't show a grip that didn't happen. `--plain` shows the simple shapes.
+- **Labels, covers and screens are ours** (`scripts/draw_labels.py`). Real textbook covers are protected.
+- **Six new objects** (`FOR_THE_FILM`): `linear_algebra`, `physics`, `calculus`, `black_bowl`, `ramekin`, `cookie_box`. They are kept out of the random desks (`POOL`), so older seeds still give the same desks.
+  Held for 5 s by either arm: 8 of 8 each.
+- **`FILM_DESK` in `scene.py` is set out by hand** (`ask.py --film`). Say so when showing the film. What was learned about where things can start:
+  - A book taken off a stack is first laid down on the table, and needs free room to the **left**, because only the left arm serves the row. With the stack at y = -0.17 it failed in 3 of 3
+    runs with the agent; at y = 0.06 to 0.10 all three books got to their places in 3 of 3 tries. Each book takes up to two minutes of planning.
+  - Nothing behind a stack of three: the right arm got in there and not out again.
+  - Next to an arm's base (0.16, 0.43) a small thing can't be reached.
+- **The look: a plain simulator, only the things look real** (owner, 2026-12-31). The first version looked like a photo, and the owner found that too realistic. They pointed at the clip from step 11
+  and at https://x.com/mhamilton3141/status/2135079455919911369, and wanted the original view: the `user` camera of `scene.py`. The photo look is still there with `--studio`.
+- **Blender:** about a second for a picture of 1920 x 1080 (9.5 s with `--studio`). It carries on where it was stopped. `make_film.py` adds the words and the credits.
+- **The notebook isn't on the film desk.** In four runs with it, the agent put two books beside the rack, and then no arm could get it out: 0 of 4. That is a real limit, and it stays.
+- **Runs without it** (`ask.py --film --seed 5` to `8`): three finished everything, one got stuck with calculus in both hands. After an interrupted carry, the hand that held the book
+  counted as something in the way, so no place to put it was ever good enough. `test_stop_on_the_way_from_a_stack_to_the_row` covers it. `outputs/final.mp4` is seed 6,
+  recorded before that was fixed. `outputs/final_small.mp4` is the same film in 8 MB, for a phone or a post.
+- **`outputs/recovery.mp4`** shows a failed first try: random messy desk 661, calculator to `back_right`, one of the 3 in 30 that `check_eyes.py` finds from start 650. It is a direct command, without the agent,
+  it stands still for two seconds where the hand lands on the calculator (`make_film.py --hold`), and its captions were written by hand.
+- **The scans and the Sketchfab models ask for credit** (CC BY 4.0). It is in `models/CREDITS.md`, the README and the end of the film. Name them in a post too.
+
+### The final evaluation (2026-12-31)
+
+- `check_ten.py --sim --first 1430`, two starts each, run once with the final code: the five hidden instructions 10 of 10, the other nine 16 of 18. Next: `--first 1440`.
+- Both misses are "Put my stuff away": the agent doesn't ask. That is the open question for the owner, not a fault of the arms.
+- **New and not explained:** in one of those two (start 1430) the half-full mug was knocked over, probably while the calculator was being moved beside it. Look at this first.
+- All 444 tests passed with the final code. The table is in `WALKTHROUGH.md`.
+
 ### Step 4: what was known before it started
 
 - **What to find out:** does everything fit, with room for a hand, and can an arm still reach it all? If not, change
@@ -504,21 +564,7 @@ Asked for by the owner. Their idea: an arm avoids the middle while the other one
 iPad, lamp, candle, digital camera, chip bag, stack of napkins, a cup with fork, spoon and knife, two more
 books, tape measure, charger. The table stands flush against a wall.
 
-**New skills, none built yet (step 8):**
-
-- **Books:** stack them, unstack them, and stand them side by side. Side by side is close to what the textbook
-  does today. Stacking is harder: the fingers can't get under a book lying flat, so it probably needs the
-  books to overhang a little, or a grip on the spine edge.
-- Take one pencil or pen, fork, spoon or knife out of its cup: works since 2026-12-28, and so does moving the whole cup.
-- One napkin off the stack, laid down flat: works since 2026-12-28 with stiff napkins, pinched by an edge and not **by its corner**, as the owner
-  had asked (2026-12-25). Real cloth is still open, see below.
-- Turn on the lamp: works since 2026-12-30.
-- Measure something with the tape measure when asked. Idea: a sliding tape on a spring, one hand holding the
-  case and the other pulling the tab, with the reading taken from the slide. It must be the tape's own reading,
-  not the simulator's exact size, or the skill is fake.
-- Plug in the charger when asked. Idea: a socket on the wall or a power strip on the table, a plug with a block
-  to grip, and a slow push that stops on force. The socket has to be a hole made of boxes, a few mm wider than
-  the pins. A good use for RL if rules aren't precise enough: objects land up to 8 mm off today.
+**The skills they asked for** all work now, apart from cloth: see "The last skills", and "Pens, and books without the edge" for single forks and pens.
 
 ### Cloth: what was tried (2026-12-25)
 
@@ -611,7 +657,7 @@ processor. PyTorch and Stable-Baselines3 are **not installed yet**; add them whe
 
 ## Check that everything still works
 
-    uv run pytest                              # 358 tests, about 40 minutes; or in six parts, see below
+    uv run pytest                              # 444 tests, about 40 minutes; or in six parts, see below
     uv run python scripts/check_reach.py       # step 1, 15 s
     uv run python scripts/check_reach.py --desk # step 4, 20 s
     uv run python scripts/check_moves.py       # step 2, 30 s
@@ -623,8 +669,10 @@ processor. PyTorch and Stable-Baselines3 are **not installed yet**; add them whe
     uv run python scripts/check_cutlery.py     # step 8, two minutes: cutlery and pens, one at a time
     uv run python scripts/check_together.py    # step 9, four minutes for 3 desks; both arms at once against taking turns
     uv run python scripts/check_containers.py  # several things in the tub and bin, a minute
+    uv run python scripts/check_stacking.py    # step 8, about a minute each: also check_plugging.py, check_measuring.py and check_passing.py
+    uv run python scripts/check_ten.py         # step 10, a minute; with --sim five. Uses the owner's plan
 
-All tests in six parts at once, about 8 minutes, in Git Bash from the project folder (results in `outputs/tests/`, not in git):
+All tests in six parts at once, about 10 minutes, in Git Bash from the project folder (results in `outputs/tests/`, not in git):
 
     mkdir -p outputs/tests; P=.venv/Scripts/python.exe
     $P -m pytest --collect-only -q -p no:cacheprovider | grep "::" | tr -d '\r' > outputs/tests/ids.txt
