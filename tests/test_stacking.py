@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from ancilla import layout as L
+from ancilla.both_hands import Place
 from ancilla.desk import STACK_SPOTS, FakeDesk
 from ancilla.eyes import OFF, TURNED, Eyes
 from ancilla.mover import Mover
@@ -135,3 +136,25 @@ def test_stop_on_the_way_from_a_stack_to_the_row():
     mover.arms.resume()
     result = desk.put("novel", "back_left")
     assert result.ok, result.reason
+
+
+def test_a_hand_gets_out_from_between_two_books():
+    """It was once stuck there for ten moves, because the other book looked as if it were 6 mm inside the hand."""
+    desk = new_desk({"textbook": RIGHT, "novel": LEFT})
+    mover, env = desk.mover, desk.mover.env
+    put_on(env, "novel", "textbook")
+    mover.look()
+    hands, arm = mover.stacking.hands, mover.arms.arms["right"]
+    hands.step_away = lambda on_tick: None
+    assert mover.stacking._carry("novel", Place(0.32, -0.12), ("textbook",), None) is None
+    del hands.step_away
+    for closer in np.arange(0.0, 0.30, 0.004):  # seen closer and closer to the hand, until it seems to touch
+        mover.eyes._mistake("textbook", np.array([0.0, -closer, 0.0]), 0.0)
+        arm.solver.see(mover.eyes.data, "novel")
+        arm.solver.at(env.data.qpos[arm.qpos])
+        if any("textbook" in pair for pair in arm.solver.touching()):
+            break
+    else:
+        pytest.fail("the book never seemed to touch the hand, so this tests nothing")
+    assert hands.step_away(None) is None
+    assert env.bottom("novel") < 0.002

@@ -214,8 +214,9 @@ limit. Leave `ANTHROPIC_API_KEY` unset: that key would be billed instead of usin
 - **The agent on those desks,** with the simulated arms: 9 of 10 on two new starts, graded loosely. In the miss, a plate was taken for fallen over, which is fixed.
 - **The final test,** run once with the simulated arms, two new starts each: 10 of 10 on five instructions that were kept hidden until then, and 16 of 18 on nine of the ten planned ones.
   Small numbers, on small desks. `WALKTHROUGH.md` has the table.
-- **"Put my stuff away" should make the agent ask what is meant,** according to the owner's description. It never does, and both misses are from there. It puts the loose things at the back.
-  In one of those runs the arms knocked over a mug, and it is not known why.
+- **Both misses in the final test are "Put my stuff away",** where the agent should ask whose things are meant, and didn't. It has a rule about that now. On new starts it asked 3 of 3 times with the
+  simulated arms and 2 of 2 with fake ones. The rule was written with this instruction in mind, so that isn't a fair test like the final one.
+- **The notebook often can't be got out of the rack** once two books stand beside it and something lies in the corner behind them. On the film's desk the agent got it in front of the person in 2 of 8 runs.
 
 - **The agent** put everything where the owner's answer key wants it in 24 of 24 tries with fake arms and 12 of 12 with the
   simulated ones, on random starts that nothing was tuned on, before books stood upright. Those are two instructions and five objects, and the

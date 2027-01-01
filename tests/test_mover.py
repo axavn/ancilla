@@ -688,3 +688,38 @@ def test_a_book_is_passed_across_to_where_it_can_be_turned_upright():
     env.place("cookbook", (0.42, -0.15, 0.0))  # where the right arm would have put it down by itself
     result = Mover(env).put("novel", "back_left")
     assert result.ok, result.reason
+
+
+def test_nothing_is_let_go_of_on_top_of_something_else():
+    """The calculator is closer to the spot than it looks at first. A mug was once left leaning on its edge like that."""
+    env = TableScene(("mug", "calculator"), seed=0)
+    x, y, _ = L.release_points("right_side", OBJECTS["mug"].radius)[0]
+    env.place("mug", (0.14, 0.10, 0.0))
+    env.place("calculator", (x, y - 0.065, 0.0))
+    mover = Mover(env, Eyes(env, OFF, TURNED, seed=1), 3)
+    look, noticed, carry_over = mover.look, [], mover._carry_over
+    first = [True]
+
+    def look_wrong_at_first():
+        look()
+        if first.pop() if first else False:
+            mover.eyes._mistake("calculator", np.array([0.0, -0.04, 0.0]), 0.0)
+
+    def listen(*args):
+        result = carry_over(*args)
+        noticed.append("came down on something" in result.reason)
+        return result
+
+    mover.look, mover._carry_over = look_wrong_at_first, listen
+    result = mover.put("mug", "right_side")
+    assert noticed[0], "it was never set down on the calculator, so this tests nothing"
+    assert env.object_pose("mug")[1] < 3
+    assert result.ok or "still holding the mug" in result.reason
+
+
+def test_a_leaning_mug_has_not_fallen_over():
+    env = TableScene(("mug",), seed=0)
+    env.set_pose("mug", [0.3, 0.2, L.TABLE_HEIGHT + 0.02, np.cos(0.13), np.sin(0.13), 0, 0])
+    assert "leaning against something" in Mover(env)._refusal("right", "mug", "right_side").reason
+    env.set_pose("mug", [0.3, 0.2, L.TABLE_HEIGHT + 0.05, np.cos(0.8), np.sin(0.8), 0, 0])
+    assert "fallen over" in Mover(env)._refusal("right", "mug", "right_side").reason

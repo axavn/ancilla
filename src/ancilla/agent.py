@@ -56,6 +56,9 @@ How to decide:
 - The lamp can be switched on and off. Do that when they ask for it, or when they clearly need or no longer need light.
 - If what they want is so unclear that you would be guessing, ask one short question and move nothing until they
   answer. If you can make a sensible choice, make it.
+- If they want only some things moved, or only what is theirs, but don't say what that is, ask which things they mean, even if
+  you could guess. Others may use this desk too, you can't see what belongs to whom, and a wrong guess takes away what
+  somebody is using. That doesn't go for the desk as a whole, for rubbish, or for getting it ready for something.
 
 How to work:
 - Plan all the moves first, so that no two things need the same spot. Empty a spot before you fill it.

@@ -450,6 +450,27 @@ class Arms:
                 return True
         return False
 
+    def came_down_on(self, name: str, thing: str) -> bool:
+        """Does something push up against what the hand holds? The hand feels that.
+
+        The table doesn't count. Its height is known exactly, so a push that comes before that is from something else.
+        Neither do the pens in a cup that is held: they came along with it.
+        """
+        owner = self.arms[name].solver.owner
+        hand = self.arms[name].solver.hand_geoms
+        for contact in self.data.contact[: self.data.ncon]:
+            a, b = int(contact.geom1), int(contact.geom2)
+            if (
+                (owner[a] == thing) != (owner[b] == thing)
+                and contact.dist < 0
+                and abs(contact.frame[2]) > 0.5
+            ):
+                other = b if owner[a] == thing else a
+                along = self.arms[name].solver.inside.get(str(owner[other])) == thing
+                if not hand[other] and owner[other] != "table" and not along:
+                    return True
+        return False
+
     def bumps(self, name: str) -> list[str]:
         """Names of the things an arm is touching right now, other than itself."""
         mine, found = self.arms[name].solver.arm_geoms, set()

@@ -3,7 +3,7 @@
 Read this first when picking the project up in a new session. It holds what the code and README don't:
 the goal, the decisions already made, the plan, and the traps. Update it at the end of every step.
 
-**Last updated:** 2026-12-31, after the final evaluation and the final film.
+**Last updated:** 2026-12-31, after fixing weak spots that the final evaluation and the film had shown.
 
 ## Where things stand (2026-12-31)
 
@@ -17,7 +17,7 @@ the goal, the decisions already made, the plan, and the traps. Update it at the 
 - **The hidden instructions** in `check_ten.py --hidden` were run once, on 2026-12-31: 10 of 10. They aren't hidden any more. A new final test needs new ones.
 - **Set aside by the owner (2026-12-28):** cloth napkins with NeDO, and training on small objects. Don't start on it unasked. NeDO asks for a CUDA GPU, which this PC doesn't have.
 - **Questions waiting for the owner:**
-  - "Put my stuff away": their description says the agent should ask. It never does: it puts the loose things at the back. Is that fine too?
+  
   - Which hard skill gets RL, if any? The charger was the idea, but it works with rules.
   - Where does a half-full mug go at dinner? See "What step 6 settled".
   - A smaller chip bag and a 13 cm bowl, so that they fit in the bin and the tub? See "What step 5 settled".
@@ -509,7 +509,7 @@ Asked for by the owner. Their idea: an arm avoids the middle while the other one
 - **The look: a plain simulator, only the things look real** (owner, 2026-12-31). The first version looked like a photo, and the owner found that too realistic. They pointed at the clip from step 11
   and at https://x.com/mhamilton3141/status/2135079455919911369, and wanted the original view: the `user` camera of `scene.py`. The photo look is still there with `--studio`.
 - **Blender:** about a second for a picture of 1920 x 1080 (9.5 s with `--studio`). It carries on where it was stopped. `make_film.py` adds the words and the credits.
-- **The notebook isn't on the film desk.** In four runs with it, the agent put two books beside the rack, and then no arm could get it out: 0 of 4. That is a real limit, and it stays.
+- **The notebook isn't on the film desk.** In four runs with it, the agent put two books beside the rack, and then no arm could get it out: 0 of 4. See "Weak spots fixed afterwards".
 - **Runs without it** (`ask.py --film --seed 5` to `8`): three finished everything, one got stuck with calculus in both hands. After an interrupted carry, the hand that held the book
   counted as something in the way, so no place to put it was ever good enough. `test_stop_on_the_way_from_a_stack_to_the_row` covers it. `outputs/final.mp4` is seed 6,
   recorded before that was fixed. `outputs/final_small.mp4` is the same film in 8 MB, for a phone or a post.
@@ -520,9 +520,25 @@ Asked for by the owner. Their idea: an arm avoids the middle while the other one
 ### The final evaluation (2026-12-31)
 
 - `check_ten.py --sim --first 1430`, two starts each, run once with the final code: the five hidden instructions 10 of 10, the other nine 16 of 18. Next: `--first 1440`.
-- Both misses are "Put my stuff away": the agent doesn't ask. That is the open question for the owner, not a fault of the arms.
-- **New and not explained:** in one of those two (start 1430) the half-full mug was knocked over, probably while the calculator was being moved beside it. Look at this first.
-- All 444 tests passed with the final code. The table is in `WALKTHROUGH.md`.
+- Both misses are "Put my stuff away": the agent didn't ask. In one of them (start 1430) the arms said that the mug had fallen over. Both are explained in the next part.
+- All 444 tests passed with that code. The table is in `WALKTHROUGH.md`.
+
+### Weak spots fixed afterwards (2026-12-31)
+
+- **"Put my stuff away" is asked about now.** `PROMPT` has a rule for requests about only some of the things, or only what is theirs. 13 of 13 wordings right, some to ask about and some to act on; `check_ten.py --first 1440`
+  18 of 18 with fake arms; that instruction 3 of 3 with simulated arms (1442 to 1444). The rule was written with it in mind.
+- **The mug never fell.** Seen a few millimetres off, the calculator was under its edge, and it was left leaning 12 degrees. Anything over 10 counted as fallen. Now `Arms.came_down_on` feels a push from below before
+  letting go, and the arm keeps hold and looks again. Things that lean less than 45 degrees are called leaning. How far a thing shifts or turns in the hand was tried first and gave false alarms.
+- **A hand got stuck between the book it had put down and the rest of the stack,** and blocked ten moves. The stack was 0.3 mm away but looked 6 mm inside the hand, so no way out was clear.
+  `Planner.back_up` no longer counts loose things that are right beside the hand, because what is beside it isn't above it.
+- **"No free place to put the book down first"** blamed the laptop, which nobody can do anything about. Now it names what blocks the most places (`_most_in_the_way`).
+- **Still open: the notebook on the film desk,** out of the rack in 2 of 8 runs (`--film`, seeds 11 to 14, twice), and only one of those also got the books off their stack. With something on `back_left_corner`, two books take the places up to the rack, and no hand fits between. Advice in the description of
+  that spot changed nothing (the corner was filled in 8 of 8), so it was taken out again. To try: let the row move a book over when the rack is needed.
+- **Checked with the final code:** all 447 tests. The nine instructions 9 of 9 with simulated arms (1445). Stacking 6 of 6 and 5 of 5, 1 refused (24 to 29).
+  Next: ten `--first 1446`, stacking `--first 30`.
+  Single moves (721 to 750, before the last change, which only concerns cups that are carried with something in them): 21 of 22 within three tries, 8 refused, no wrong claims. 700 to 720 are used too.
+- **Neighbours bumped, old code and new alike:** `check_eyes.py` starts 710 and 726 (the wrapper, near `back_left_corner`) and `check_stacking.py` start 27 (the cookbook). Not looked into yet. Next: eyes `--first 751`.
+- **Traps:** `Eyes._mistake` takes its shift along the table, not along the object. `check_eyes.py` starts its own six processes, so don't run several at once.
 
 ### Step 4: what was known before it started
 
@@ -657,7 +673,7 @@ processor. PyTorch and Stable-Baselines3 are **not installed yet**; add them whe
 
 ## Check that everything still works
 
-    uv run pytest                              # 444 tests, about 40 minutes; or in six parts, see below
+    uv run pytest                              # 447 tests, about 40 minutes; or in six parts, see below
     uv run python scripts/check_reach.py       # step 1, 15 s
     uv run python scripts/check_reach.py --desk # step 4, 20 s
     uv run python scripts/check_moves.py       # step 2, 30 s

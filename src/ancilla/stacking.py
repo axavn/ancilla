@@ -5,13 +5,14 @@ it, as long as the side that is up now may stay up. For anywhere else, such as t
 another one is first put down on the table. From there Mover knows other ways.
 """
 
+from collections import Counter
 from itertools import product
 
 import numpy as np
 
 from . import layout as L
 from .arms import Result
-from .both_hands import SLIPPING, BookInHands, OnTick, Place
+from .both_hands import LAPTOP, SLIPPING, BookInHands, OnTick, Place
 from .grips import solid_size
 from .objects import OBJECTS, book_below, is_book, rest_at
 from .paths import NoPath
@@ -22,6 +23,14 @@ CENTRED = 0.03  # a book counts as stacked if its middle is this close to the mi
 MOST_TURN = 45.0  # degrees: the hands can't turn a book much further
 APART = 0.06  # places on the table to put a book down for a moment are looked for this far apart
 PLACES_TRIED = 2  # from the first one on, pushing it along the table is tried as well
+
+
+def _most_in_the_way(problems: list[NoPath]) -> NoPath:
+    """The reason that helps most: it names what blocks the most places, and the laptop only if there is nothing else to name."""
+    names = Counter(frozenset(problem.blockers) for problem in problems if problem.blockers)
+    return max(
+        problems, key=lambda p: (bool(p.blockers) and LAPTOP not in p.blockers, names[frozenset(p.blockers)])
+    )
 
 
 class Stacking:
@@ -86,7 +95,7 @@ class Stacking:
             (Place(float(x), float(y)) for x, y in product(xs, ys)),
             key=lambda to: np.hypot(to.x - here.x, to.y - here.y),
         )
-        problem, tried = None, 0
+        problems, tried = [], 0
         for place in places:
             if tried == PLACES_TRIED:
                 break
@@ -97,8 +106,8 @@ class Stacking:
                     self.mover._nudge_before_standing(thing, spot)
                 return place
             except NoPath as no_way:
-                if problem is None or no_way.blockers and not problem.blockers:
-                    problem = no_way
+                problems.append(no_way)
+        problem = _most_in_the_way(problems)
         raise NoPath(
             f"there is no free place on the table to put the {thing} down first: {problem}", problem.blockers
         )

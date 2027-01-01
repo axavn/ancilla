@@ -42,6 +42,7 @@ from .upright import HOLDS, OnEdge, Swing, reach_for, swings
 
 ON_SPOT = 0.02  # an object counts as placed if its middle is within 2 cm of the spot...
 UPRIGHT = 10.0  # ...and it leans less than this many degrees
+LEANING = 45.0  # something that leans less than this hasn't fallen over
 TOO_FAR_APART = 0.003  # the fingers, if there is another fork between them. One is 6 mm thick
 UPRIGHT_IN_CUP = 25.0  # cutlery and pens lean on the rim, and the last one in a cup up to 23 degrees
 ON_TABLE = 0.005  # something this low hasn't been lifted yet
@@ -442,11 +443,12 @@ class Mover:
         if not held and self._check(thing, spot).ok:
             return Result(True, f"the {thing} is already {self._at(spot)}", self._check(thing, spot).error)
         if not held and not (self._standing(thing) or self._lying(thing) or self._upright(thing)):
-            how = (
-                "leaning against something, and I can only pick it up lying flat"
-                if OBJECTS[thing].flat
-                else ""
+            lean = OBJECTS[thing].stands.misses(self.eyes.rotation(thing))[0]
+            how = "leaning against something, and I can only pick it up " + (
+                "lying flat" if OBJECTS[thing].flat else "standing"
             )
+            if not OBJECTS[thing].flat and lean > LEANING:
+                how = ""
             return Result(
                 False,
                 f"the {thing} {'is ' + how if how else 'has fallen over, and I can only pick it up standing'}",
@@ -1707,6 +1709,13 @@ class Mover:
                 return carried
             return Result(
                 False, f"{carried.reason}; the {arm} hand is still holding the {thing}", carried.error
+            )
+        on_table = not goal.tip and not goal.hangs and goal.point[2] == 0
+        if on_table and self.arms.came_down_on(arm, thing):
+            # Something is closer than it looked. Let go here, and a mug leans on it.
+            return Result(
+                False,
+                f"the {thing} came down on something at {spot}; the {arm} hand is still holding the {thing}",
             )
         light = bool(goal.tip and OBJECTS[thing].flat)
         apart = float(self.arms.data.qpos[self.arms.arms[arm].solver.fingers].max()) + self._crack(thing)

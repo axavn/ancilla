@@ -36,7 +36,7 @@ in the simulator were judged, not what the arms claimed.
 | Final test: five instructions kept hidden until the end, twice each | 10 of 10 |
 | Final test: nine of the ten planned instructions, twice each | 16 of 18 |
 
-The final test ran once, with the simulated arms, and nothing was changed afterwards. Its desks are small, with three to six loose things. Each rule checks what has to
+The final test ran once, with the simulated arms. The table shows that run. What was fixed afterwards is listed below it. Its desks are small, with three to six loose things. Each rule checks what has to
 be true at the end, not whether everything was perfect. In both dinner runs, for example, the first place for the knife had no room, and the agent found another.
 The tenth instruction, "Stop", doesn't go through the agent and has tests of its own.
 
@@ -59,9 +59,11 @@ The tenth instruction, "Stop", doesn't go through the agent and has tests of its
 
 The parts that are weaker:
 
-- "Put my stuff away" was meant to make the agent ask what is meant. It never does: 0 of 2 in the final test and 0 of 4 before. It puts loose things at the back. When a request
-  can't be acted on at all ("Can you move that a bit over there?"), it does ask.
-- In one of those two runs the arms knocked over the half-full mug. The agent noticed, stopped and said so. Why it fell is not known.
+- "Put my stuff away" was meant to make the agent ask what is meant, and it put loose things at the back instead: 0 of 2 in the final test and 0 of 4 before. **Changed afterwards:** it has a rule now
+  for requests about only some of the things. It then asked 3 of 3 times on new starts. That rule was written with this very instruction in mind, so it says less than the final test does.
+- In one of those two runs the arms said that the half-full mug had fallen over. It hadn't. The calculator was a few millimetres closer than it looked, so the mug was set down on its edge and leaned
+  12 degrees. **Changed afterwards:** an arm now feels when something pushes up against what it holds, and doesn't let go there.
+- The notebook often can't be got out of the rack once two books stand beside it. On the film's desk that worked in 2 of 8 runs.
 - Two tries for each instruction is a small number: 10 of 10 doesn't mean that it always works. The hidden ones were also written by the same assistant that wrote the code.
 
 ## Hard questions

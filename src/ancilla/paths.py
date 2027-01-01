@@ -131,10 +131,19 @@ class Planner:
         return [np.array([pose.joints for pose in path])]
 
     def back_up(self, joints: np.ndarray) -> Legs:
-        """Straight up, away from an object that the open fingers are still touching or around."""
-        self.solver.ignored |= self.solver.target
-        legs = self.up(joints)
-        self.solver.ignored &= ~self.solver.target
+        """Straight up, away from an object that the open fingers are still touching or around.
+
+        Other loose things right beside the hand don't count either. Seen a few millimetres off, they can seem to be in the
+        hand, and then no way out would look clear. What is beside a hand isn't above it, so rising is safe.
+        """
+        solver, before = self.solver, self.solver.ignored.copy()
+        solver.at(joints)
+        beside = [name for pair in solver.touching() for name in pair]
+        solver.ignored |= solver.target | solver.loose & np.isin(solver.owner, beside)
+        try:
+            legs = self.up(joints)
+        finally:
+            solver.ignored[:] = before
         if not self._free(legs[-1][-1] if legs else joints):  # not high enough to get away from it
             raise self._blocked("a place above it", [joints])
         return legs
