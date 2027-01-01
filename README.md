@@ -6,7 +6,7 @@ plans, checks and retries every move.
 ![Two robot arms clear a desk, set out a linear algebra book, turn on the lamp and plug in a charger](docs/demo.gif)
 
 *"I have a linear algebra exam tomorrow. Clear this up, turn on the lamp and plug in my charger."*<br>
-Shown 20 times faster, with the planning pauses left out. The [full film](docs/demo.mp4) (1 min 48 s) also shows a first try that fails.
+Shown 20 times faster, with the planning pauses left out. [Download the full film](https://github.com/axavn/ancilla/raw/main/docs/demo.mp4) (1 min 48 s, 4 MB), which also shows a first try that fails.
 
 | Before | After |
 |---|---|

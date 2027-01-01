@@ -650,6 +650,7 @@ Gaps in it that were filled with a guess. Check these with the owner before grad
 
 ## Traps already hit
 
+- **A push with large files can fail with error 401.** `git -c http.postBuffer=52428800 push origin main` got it through.
 - **Stop, resume and a new command with no time in between** used to cancel the new command. `follow` now
   clears an older stop before it starts.
 - **A comfy way down can be a dead end.** Some arm shapes reach an object but can't be raised to crossing

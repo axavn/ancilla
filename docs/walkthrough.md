@@ -90,5 +90,5 @@ and is sped up.
 usual error it was wrong twice that we know of, both times about a napkin that lay just outside its spot. Napkins have been removed since.
 
 **Is the desk in the film random?** No, it was set out by hand so that the arms have room to work. The notebook was left out on purpose: with it, the arms
-put two books beside the rack and then could not get it out, in 4 of 4 runs at the time. The [film](demo.mp4) is one of four runs with the final code. Two of those finished everything.
+put two books beside the rack and then could not get it out, in 4 of 4 runs at the time. The [film](https://github.com/axavn/ancilla/raw/main/docs/demo.mp4) is one of four runs with the final code. Two of those finished everything.
 In the other two, books stayed out, because the agent put the calculator where the arms wanted to lay the first book down. The numbers above are from random desks.
