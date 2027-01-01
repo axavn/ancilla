@@ -1,12 +1,15 @@
 # Handoff
 
-Read this first when picking the project up in a new session. It holds what the code and README don't:
+Read this first when picking the project up in a new session. It holds what the code and the other docs don't:
 the goal, the decisions already made, the plan, and the traps. Update it at the end of every step.
 
 **Last updated:** 2026-12-31, after fixing weak spots that the final evaluation and the film had shown.
 
 ## Where things stand (2026-12-31)
 
+- **The repo is public** since 2026-12-31 (owner), so whatever is pushed can be read by anybody, this file too. It has no license yet; the owner has to choose one.
+- **The docs were split the same day:** `README.md` is the short front page, and `docs/` has `walkthrough.md`, `design.md` (files and choices), `measurements.md` (results and limits),
+  `development.md` (every script, and the film) and this file. `docs/demo.gif`, `demo.mp4`, `before.jpg` and `after.jpg` come from `outputs/demo_2026.mp4` and its pictures.
 - **Everything is on `main` and pushed** (owner, 2026-12-31). `books-and-laptop` is an older branch whose commits are all in `main`. The owner decides when to commit.
 - **What the owner asked for on 2026-12-30:** the lamp, stacking books, the charger, the tape measure, handing over in mid-air, more items on a messier desk that looks real
   (a plate among them), the final evaluation, and a video made with Blender. **All of it is done.**
@@ -513,6 +516,10 @@ Asked for by the owner. Their idea: an arm avoids the middle while the other one
 - **Runs without it** (`ask.py --film --seed 5` to `8`): three finished everything, one got stuck with calculus in both hands. After an interrupted carry, the hand that held the book
   counted as something in the way, so no place to put it was ever good enough. `test_stop_on_the_way_from_a_stack_to_the_row` covers it. `outputs/final.mp4` is seed 6,
   recorded before that was fixed. `outputs/final_small.mp4` is the same film in 8 MB, for a phone or a post.
+- **`outputs/demo_2026.mp4` is the newest film** (1 min 48 s, 10 MB, owner's request after the weak spots were fixed): an opening, the whole job, the agent's own answer, the recovery clip and the credits, joined by
+  `make_film.py --opening --answer --recovery`. It is `ask.py --film --seed 21`, 16 of 16 moves at the first go, picked from four runs (21 to 24). 23 finished too. In 22 and 24 books stayed out, because the agent put
+  the calculator on `table_left` first, where the arms want to lay the first book down.
+- **Run one Blender at a time:** 0.7 s a picture, against 2.5 s with three sharing the graphics card.
 - **`outputs/recovery.mp4`** shows a failed first try: random messy desk 661, calculator to `back_right`, one of the 3 in 30 that `check_eyes.py` finds from start 650. It is a direct command, without the agent,
   it stands still for two seconds where the hand lands on the calculator (`make_film.py --hold`), and its captions were written by hand.
 - **The scans and the Sketchfab models ask for credit** (CC BY 4.0). It is in `models/CREDITS.md`, the README and the end of the film. Name them in a post too.
@@ -521,7 +528,7 @@ Asked for by the owner. Their idea: an arm avoids the middle while the other one
 
 - `check_ten.py --sim --first 1430`, two starts each, run once with the final code: the five hidden instructions 10 of 10, the other nine 16 of 18. Next: `--first 1440`.
 - Both misses are "Put my stuff away": the agent didn't ask. In one of them (start 1430) the arms said that the mug had fallen over. Both are explained in the next part.
-- All 444 tests passed with that code. The table is in `WALKTHROUGH.md`.
+- All 444 tests passed with that code. The table is in `docs/walkthrough.md`.
 
 ### Weak spots fixed afterwards (2026-12-31)
 
@@ -698,5 +705,5 @@ All tests in six parts at once, about 10 minutes, in Git Bash from the project f
     ) & done; wait; tail -qn 1 outputs/tests/part_?.txt
 
 If `uv` isn't found, use `.venv/Scripts/python.exe`.
-Each check script ends with `STEP n OK`, `GRIPS OK` or `CONTAINERS OK`. Results so far are under "Known limits" in the README.
+Each check script ends with `STEP n OK`, `GRIPS OK` or `CONTAINERS OK`. Results so far are in `docs/measurements.md`.
 Lint with `uv run ruff check .` and `uv run ruff format .` before committing.

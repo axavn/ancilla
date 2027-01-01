@@ -1,3 +1,3 @@
 Read this before starting work:
 
-@HANDOFF.md
+@docs/handoff.md
